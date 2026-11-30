@@ -208,14 +208,12 @@ export function DiscoverView({
 
   const renderMasonryCard = ({ item, index }: { item: DiscoverItem; index: number }) => {
     const isSaved = savedItemIds.includes(item.id);
-    const aspectClass = item.coverAspectRatio === '5/4' ? 'aspect-[5/4]' : 'aspect-square';
 
     return (
       <article
         key={item.id}
         data-discover-card={item.id}
-        data-cover-ratio={item.coverAspectRatio}
-        className="group bg-white hover:bg-[#FAFAFC] transition-colors duration-200 rounded-[20px] overflow-hidden border border-black/[0.04] shadow-[0_4px_16px_-4px_rgba(28,28,45,0.05),0_1px_3px_rgba(0,0,0,0.02)] relative min-w-0 select-none"
+        className="group relative w-full aspect-[9/10] rounded-[18px] overflow-hidden bg-[#ECEAF4] shadow-[0_6px_20px_-6px_rgba(24,20,36,0.14)] min-w-0 select-none"
       >
         {/* Primary Card Open Trigger (sibling to Bookmark button — no nested buttons) */}
         <button
@@ -223,45 +221,43 @@ export function DiscoverView({
           data-discover-card-open={item.id}
           onClick={(e) => openDetailFromFeed(item, e.currentTarget)}
           aria-label={`Open ${item.title}`}
-          className="w-full min-w-0 text-left flex flex-col cursor-pointer motion-safe:active:scale-[0.99] transition-transform rounded-[20px] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#5E5BAE]"
+          className="relative block w-full h-full text-left cursor-pointer rounded-[18px] overflow-hidden focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#5E5BAE]"
         >
-          {/* 1. Flush Full-Bleed 5:4 or 1:1 Cover (top/left/right flush with card's 20px top corners) */}
-          <div
-            data-discover-card-cover={item.id}
-            className={`relative w-full ${aspectClass} overflow-hidden bg-[#5E5BAE]/[0.08] shrink-0`}
-          >
-            <img
-              src={item.coverUrl}
-              alt={item.title}
-              loading={index < 4 ? 'eager' : 'lazy'}
-              decoding="async"
-              referrerPolicy="no-referrer"
-              className="block w-full h-full object-cover object-center motion-safe:group-hover:scale-[1.02] transition-transform duration-500"
-            />
-          </div>
+          {/* 1. Full-Bleed 9:10 Cover Image with subject-tuned crop */}
+          <img
+            src={item.coverUrl}
+            alt={item.title}
+            loading={index < 4 ? 'eager' : 'lazy'}
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className={`block w-full h-full object-cover ${item.coverPositionClass} motion-safe:group-hover:scale-[1.03] transition-transform duration-500`}
+          />
 
-          {/* 2. White Lower Text Area: Title (15px/20px w600, max 2 lines) -> 3px -> Movement Type (12px/16px) */}
+          {/* Smooth Cover-Matched Bottom Tonal Gradient Scrim for Uniform White Title Contrast */}
           <div
-            data-discover-card-body={item.id}
-            className="flex flex-col min-w-0 px-[10px] pt-[9px] pb-[10px]"
-          >
-            <h3
-              data-discover-card-title={item.id}
-              className="w-full min-w-0 text-[15px] font-semibold leading-[20px] tracking-[-0.01em] text-[#1C1C1E] group-hover:text-[#5E5BAE] transition-colors text-left line-clamp-2 break-words m-0"
-            >
-              {item.title}
-            </h3>
+            data-discover-card-scrim={item.id}
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-x-0 bottom-0 h-[46%] ${item.coverScrimClass}`}
+          />
 
-            <span
-              data-discover-card-type={item.id}
-              className="mt-[3px] block w-full min-w-0 text-[12px] font-normal leading-[16px] text-[#6E6E78] text-left truncate"
-            >
-              {item.activityType}
-            </span>
-          </div>
+          {/* 2. Top-Left Movement Type Pill (10px from top & left, 26px height, 8px horizontal padding, white 12px/16px w500) */}
+          <span
+            data-discover-card-type={item.id}
+            className="pointer-events-none absolute top-[10px] left-[10px] z-10 h-[26px] max-w-[calc(100%-54px)] px-[8px] rounded-full bg-black/38 backdrop-blur-md border border-white/15 inline-flex items-center text-[12px] font-medium leading-[16px] text-white truncate"
+          >
+            {item.activityType}
+          </span>
+
+          {/* 3. Bottom-Left Title Overlay (12px left/right/bottom, Plan system font, white 15px/20px w600, max 2 lines) */}
+          <h3
+            data-discover-card-title={item.id}
+            className="pointer-events-none absolute inset-x-[12px] bottom-[12px] z-10 font-[-apple-system,BlinkMacSystemFont,'SF_Pro_Text','Segoe_UI',sans-serif] text-[15px] font-semibold leading-[20px] tracking-[-0.01em] text-white text-left line-clamp-2 break-words m-0"
+          >
+            {item.title}
+          </h3>
         </button>
 
-        {/* 3. Sibling Bookmark Button: 44x44px hit box with 32px visual circle 6px from cover top & right */}
+        {/* 4. Top-Right Bookmark Button: 44x44px hit box with 28px circle & 16px icon vertically centered on type pill centerline (y=23px) */}
         <button
           type="button"
           data-discover-card-save={item.id}
@@ -269,21 +265,23 @@ export function DiscoverView({
             e.stopPropagation();
             onToggleSave(item.id);
           }}
-          className="absolute top-0 right-0 z-20 w-[44px] h-[44px] min-w-[44px] min-h-[44px] pt-[6px] pr-[6px] flex items-start justify-end cursor-pointer motion-safe:active:scale-95 transition-transform rounded-tr-[20px] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#5E5BAE]"
+          className="absolute top-[1px] right-[2px] z-20 w-[44px] h-[44px] min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center cursor-pointer motion-safe:active:scale-95 transition-transform focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white"
           aria-label={isSaved ? `Remove ${item.title} from saved` : `Save ${item.title}`}
           aria-pressed={isSaved}
           title={isSaved ? 'Saved' : 'Save'}
         >
           <span
             data-discover-card-save-circle={item.id}
-            className={`w-[32px] h-[32px] rounded-full flex items-center justify-center backdrop-blur-md border transition-colors shadow-2xs ${
+            className={`w-[28px] h-[28px] rounded-full flex items-center justify-center backdrop-blur-md border transition-colors ${
               isSaved
-                ? 'bg-[#5E5BAE] text-white border-[#5E5BAE]'
-                : 'bg-white/90 hover:bg-white text-[#1C1C1E] border-white/95'
+                ? 'bg-[#5E5BAE]/88 text-white border-white/25'
+                : 'bg-black/38 hover:bg-black/50 text-white border-white/15'
             }`}
           >
             <Bookmark
-              className={`w-[14px] h-[14px] ${isSaved ? 'fill-current' : 'stroke-[2.2]'}`}
+              className={`w-[16px] h-[16px] ${
+                isSaved ? 'fill-current stroke-[1.9]' : 'fill-none stroke-[1.9]'
+              }`}
             />
           </span>
         </button>
@@ -297,12 +295,12 @@ export function DiscoverView({
       id="discover-feed-scroll"
       inert={hasOpenOverlay || undefined}
       aria-hidden={hasOpenOverlay || undefined}
-      className="flex-1 overflow-y-auto px-[12px] pt-2 pb-[calc(100px+env(safe-area-inset-bottom,0px))] flex flex-col gap-3 scrollbar-none overscroll-contain z-10 text-[#1C1C1E]"
+      className="flex-1 overflow-y-auto px-5 pt-[12px] pb-[calc(100px+env(safe-area-inset-bottom,0px))] flex flex-col gap-3 scrollbar-none overscroll-contain z-10 text-[#1C1C1E] font-[-apple-system,BlinkMacSystemFont,'SF_Pro_Text','Segoe_UI',sans-serif]"
     >
-      {/* Two-Column White Card Staggered Masonry Feed */}
+      {/* Two-Column Offset Full-Bleed Feed (Aligned with Today/Plan px-5, Right column offset +16px) */}
       <div
         id="discover-masonry-grid"
-        className="grid grid-cols-2 gap-x-[8px] items-start w-full min-w-0"
+        className="grid grid-cols-2 gap-x-[10px] items-start w-full min-w-0"
       >
         <div
           data-discover-masonry-col="left"
@@ -312,7 +310,7 @@ export function DiscoverView({
         </div>
         <div
           data-discover-masonry-col="right"
-          className="flex flex-col gap-[12px] min-w-0"
+          className="flex flex-col gap-[12px] min-w-0 mt-[16px]"
         >
           {rightColumnItems.map(renderMasonryCard)}
         </div>

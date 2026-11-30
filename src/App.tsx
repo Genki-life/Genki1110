@@ -16,12 +16,20 @@ import {
   Heart,
   Maximize2,
   FileText,
-  Plus
+  Plus,
+  SlidersHorizontal
 } from 'lucide-react';
 import { SharedBottomNav, type PrimaryTabId } from './components/SharedBottomNav';
 
 import { FurryNovaStaticAvatar } from './components/Avatar3D/FurryNovaStaticAvatar';
+import { NovaStaticImageAvatar } from './components/Avatar3D/NovaStaticImageAvatar';
 import { LazyNovaAvatar3D, loadNovaAvatar3D } from './components/Avatar3D/loadNovaAvatar3D';
+import {
+  type AvatarDisplayMode,
+  AVATAR_DISPLAY_MODE_OPTIONS,
+  loadAvatarDisplayMode,
+  saveAvatarDisplayMode,
+} from './utils/avatarDisplayMode';
 import {
   ActivityCategory,
   ActivityUpdatePatch,
@@ -72,6 +80,16 @@ import {
   extractConfirmedPreferenceProfile,
   pickPreferenceAwareAlternative,
 } from './utils/preferenceSuggestions';
+import {
+  PlanActivityStep,
+  formatComboMetaSummary,
+  formatDurationFirstComboMeta,
+  formatStepDuration,
+  formatTotalDurationLabel,
+  getPlanActivityCount,
+  getPlanTotalMinutes,
+} from './utils/todayComboPlans';
+import { TodayNoAvatarActivityList } from './components/TodayNoAvatarActivityList';
 import type {
   PlanNovaChatRequest,
   PlanNovaChatTextEvent,
@@ -144,20 +162,65 @@ interface PlanItem {
   mediaType: 'article';
   activityCategory?: ActivityCategory;
   durationMinutes?: number;
+  /** Structured ordered sub-activities; count and total duration are computed directly from this list */
+  activities?: PlanActivityStep[];
+  /** Prioritizes this starter combo in default Today suggestions unless explicitly avoided */
+  featuredDefault?: boolean;
   activityKey?: string;
   place?: 'home' | 'outdoors' | 'gym';
 }
 
+const LUNCH_BREAK_RESET_PLAN: PlanItem = {
+  id: 'lunch-break-reset',
+  title: 'Lunch break reset',
+  bubblePrompt: 'How about a 5-min lunch break reset?',
+  subtitle: 'A quick 3-step sequence after lunch to loosen tight shoulders, walk lightly, and stretch your calves.',
+  fullDescription:
+    'A brief midday reset combining gentle shoulder mobility, a light three-minute walk, and an easy calf stretch to clear screen fatigue without breaking a sweat.',
+  detailTitle: 'Lunch break reset',
+  audioTitle: 'Lunch break reset',
+  audioSubtitle: '3 activities · 5 min',
+  tip1: 'Best window: right after lunch or between meetings to reset posture and afternoon focus.',
+  tip2: 'Keep every step unhurried—there is no pace target, just smooth, comfortable movement.',
+  thumbnailUrl: mindfulWalkThumbUrl,
+  mediaType: 'article',
+  activityCategory: 'walk',
+  durationMinutes: 5,
+  featuredDefault: true,
+  activityKey: 'walking',
+  place: 'outdoors',
+  activities: [
+    {
+      id: 'lbr-shoulder-rolls',
+      name: 'Shoulder rolls',
+      durationSeconds: 60,
+      instruction: '放松肩膀，轻轻画圈。',
+    },
+    {
+      id: 'lbr-easy-walk',
+      name: 'Easy walk',
+      durationSeconds: 180,
+      instruction: '在室内或附近轻松走一段。',
+    },
+    {
+      id: 'lbr-calf-stretch',
+      name: 'Calf stretch',
+      durationSeconds: 60,
+      instruction: '轻柔拉伸，两侧各 30 秒。',
+    },
+  ],
+};
+
 const DEFAULT_WALK_PLAN: PlanItem = {
   id: 'walk',
-  title: 'Take a 15-minute walk',
-  bubblePrompt: 'How about a 15-minute walk?',
-  subtitle: 'After lunch could be a good time, based on your usual routine and gentle midday light.',
+  title: 'Neighborhood walk reset',
+  bubblePrompt: 'How about a 15-min neighborhood walk reset?',
+  subtitle: 'After lunch could be a good time—an easy stroll framed by a light warm-up and ankle release.',
   fullDescription:
-    'After lunch could be a good time, based on your usual routine. Stepping outside for an unhurried 15-minute stroll helps aid light digestion, softens afternoon screen fatigue, and resets mental clarity without pushing your heart rate.',
-  detailTitle: '15-minute Mindful Walk',
+    'Stepping outside for an unhurried walk helps aid light digestion, softens afternoon screen fatigue, and resets mental clarity without pushing your heart rate.',
+  detailTitle: 'Neighborhood walk reset',
   audioTitle: 'Morning Tree Trail Guide',
-  audioSubtitle: 'Guided walking notes · 15 min',
+  audioSubtitle: 'Guided walking sequence · 15 min',
   tip1: 'Best window: right after lunch (1:15 PM) to aid light digestion and mental reset.',
   tip2: 'Zero pace requirement. Walk as slowly as you like—just let your eyes rest from screens.',
   thumbnailUrl: mindfulWalkThumbUrl,
@@ -166,16 +229,36 @@ const DEFAULT_WALK_PLAN: PlanItem = {
   durationMinutes: 15,
   activityKey: 'walking',
   place: 'outdoors',
+  activities: [
+    {
+      id: 'walk-ankle-circles',
+      name: 'Ankle & hip warm-up',
+      durationSeconds: 120,
+      instruction: 'Roll each ankle gently and take a few easy standing hip circles.',
+    },
+    {
+      id: 'walk-stroll',
+      name: 'Unhurried outdoor walk',
+      durationSeconds: 660,
+      instruction: 'Walk at a relaxed, conversational pace and let your shoulders drop.',
+    },
+    {
+      id: 'walk-hamstring-release',
+      name: 'Standing calf & hamstring stretch',
+      durationSeconds: 120,
+      instruction: 'Ease into a gentle stretch on each leg for one slow minute.',
+    },
+  ],
 };
 
 const STRETCH_PLAN: PlanItem = {
   id: 'stretch',
-  title: '5-minute stretch at home',
-  bubblePrompt: 'How about a 5-minute stretch?',
+  title: 'Living room stretch',
+  bubblePrompt: 'How about a 5-min living room stretch?',
   subtitle: 'Gentle body reset in your living room whenever you have a quiet moment to unwind.',
   fullDescription:
     'Gentle body reset in your living room whenever you have a moment. This short guided sequence targets lower-back stiffness and tight hips from prolonged sitting—no mat, workout clothes, or floor space required.',
-  detailTitle: '5-minute Home Gentle Stretch',
+  detailTitle: 'Living room stretch',
   audioTitle: 'Living Room Calming Flow',
   audioSubtitle: 'Guided stretch · 5 min',
   tip1: 'No mat or workout clothes required. Stand or sit comfortably near your desk or couch.',
@@ -186,16 +269,36 @@ const STRETCH_PLAN: PlanItem = {
   durationMinutes: 5,
   activityKey: 'stretching',
   place: 'home',
+  activities: [
+    {
+      id: 'str-neck-tilt',
+      name: 'Gentle neck side tilts',
+      durationSeconds: 60,
+      instruction: 'Drop one ear softly toward your shoulder, 30 seconds each side.',
+    },
+    {
+      id: 'str-chest-opener',
+      name: 'Standing chest opener',
+      durationSeconds: 120,
+      instruction: 'Clasp hands softly behind your back and breathe into your ribs.',
+    },
+    {
+      id: 'str-forward-fold',
+      name: 'Soft knee forward fold',
+      durationSeconds: 120,
+      instruction: 'Bend your knees generously and let your upper back hang loose.',
+    },
+  ],
 };
 
 const MOBILITY_PLAN: PlanItem = {
   id: 'mobility',
-  title: '8-minute shoulder & neck release',
-  bubblePrompt: 'How about an 8-minute shoulder release?',
+  title: 'Shoulder & neck unwind',
+  bubblePrompt: 'How about an 8-min shoulder & neck unwind?',
   subtitle: 'Unwind upper-body tension after screen time with slow, guided movements and calm pacing.',
   fullDescription:
     'Unwind upper-body tension after screen time with slow, guided movements. Designed for mid-afternoon desk breaks to drop elevated shoulders, gently lengthen neck muscles, and pair smooth motion with relaxed exhales.',
-  detailTitle: '8-minute Shoulder & Neck Release',
+  detailTitle: 'Shoulder & neck unwind',
   audioTitle: 'Unhurried Posture Reset',
   audioSubtitle: 'Shoulder & neck guide · 8 min',
   tip1: 'Great for mid-afternoon when your shoulders start creeping up toward your ears.',
@@ -206,16 +309,36 @@ const MOBILITY_PLAN: PlanItem = {
   durationMinutes: 8,
   activityKey: 'stretching',
   place: 'home',
+  activities: [
+    {
+      id: 'mob-shoulder-shrugs',
+      name: 'Slow shoulder drops',
+      durationSeconds: 120,
+      instruction: 'Inhale shoulders up gently, then exhale and let them melt down.',
+    },
+    {
+      id: 'mob-thoracic-twist',
+      name: 'Seated upper-back twist',
+      durationSeconds: 240,
+      instruction: 'Rotate gently toward each side while keeping your breath steady.',
+    },
+    {
+      id: 'mob-wrist-neck',
+      name: 'Wrist circles & chin tucks',
+      durationSeconds: 120,
+      instruction: 'Ease keyboard tension in your forearms and lengthen the back of your neck.',
+    },
+  ],
 };
 
 const YOGA_FLOW_PLAN: PlanItem = {
   id: 'yoga',
-  title: '10-minute gentle yoga at home',
-  bubblePrompt: 'How about a 10-minute gentle yoga flow?',
-  subtitle: 'Easy mat-optional stretches at home to loosen stiff hips and calm your pace.',
+  title: 'Gentle home flow',
+  bubblePrompt: 'How about a 10-min gentle home flow?',
+  subtitle: 'Easy mat-optional moves at home to soften stiff hips, open your spine, and calm your pace.',
   fullDescription:
     'An unhurried 10-minute home yoga sequence focused on smooth breathing, spine mobility, and gentle leg lengthening without rushing transitions.',
-  detailTitle: '10-minute Gentle Home Yoga',
+  detailTitle: 'Gentle home flow',
   audioTitle: 'Easy Home Yoga Flow',
   audioSubtitle: 'Guided yoga · 10 min',
   tip1: 'Works well in a small open space at home with no extra gear required.',
@@ -226,36 +349,76 @@ const YOGA_FLOW_PLAN: PlanItem = {
   durationMinutes: 10,
   activityKey: 'yoga',
   place: 'home',
+  activities: [
+    {
+      id: 'yoga-cat-cow',
+      name: 'Cat-cow spine wave',
+      durationSeconds: 120,
+      instruction: 'Slowly arch and round your spine in sync with calm breaths.',
+    },
+    {
+      id: 'yoga-hip-opener',
+      name: 'Low lunge hip opener',
+      durationSeconds: 300,
+      instruction: 'Hold comfortably on each side to soften tight hips from sitting.',
+    },
+    {
+      id: 'yoga-side-stretch',
+      name: 'Seated side stretch',
+      durationSeconds: 180,
+      instruction: 'Reach lightly overhead and switch sides halfway through.',
+    },
+  ],
 };
 
 const CYCLING_PLAN: PlanItem = {
   id: 'cycling',
-  title: '20-minute easy bike ride',
-  bubblePrompt: 'How about a 20-minute easy bike ride?',
-  subtitle: 'A relaxed outdoor spin at conversational pace to clear your head.',
+  title: 'Easy outdoor spin',
+  bubblePrompt: 'How about a 15-min easy outdoor spin?',
+  subtitle: 'A relaxed outdoor ride at conversational pace with a brief warm-up and leg cool-down.',
   fullDescription:
-    'A low-pressure 20-minute ride focused on smooth cadence and fresh air rather than speed or elevation.',
-  detailTitle: '20-minute Easy Cycling',
+    'A low-pressure 15-minute ride focused on smooth cadence and fresh air rather than speed or elevation, bookended by quick joint prep and a quad stretch.',
+  detailTitle: 'Easy outdoor spin',
   audioTitle: 'Unhurried Ride Notes',
-  audioSubtitle: 'Cycling notes · 20 min',
+  audioSubtitle: 'Cycling notes · 15 min',
   tip1: 'Keep the gears light so your legs feel warm rather than taxed.',
   tip2: 'Stick to a familiar flat loop for an easy start.',
   thumbnailUrl: discoverTrailUrl,
   mediaType: 'article',
   activityCategory: 'other',
-  durationMinutes: 20,
+  durationMinutes: 15,
   activityKey: 'cycling',
   place: 'outdoors',
+  activities: [
+    {
+      id: 'cyc-warmup',
+      name: 'Ankle & knee warm-up',
+      durationSeconds: 120,
+      instruction: 'Take easy joint circles before hopping onto the bike.',
+    },
+    {
+      id: 'cyc-spin',
+      name: 'Relaxed flat spin',
+      durationSeconds: 660,
+      instruction: 'Stay in a light gear with smooth, unhurried pedaling.',
+    },
+    {
+      id: 'cyc-quad-stretch',
+      name: 'Standing quad stretch',
+      durationSeconds: 120,
+      instruction: 'Rest one hand on the saddle and stretch each leg gently.',
+    },
+  ],
 };
 
 const STRENGTH_HOME_PLAN: PlanItem = {
   id: 'strength-home',
-  title: '15-minute bodyweight strength at home',
-  bubblePrompt: 'How about 15-minute strength at home?',
-  subtitle: 'A steady, low-impact strength circuit right in your living room.',
+  title: 'Bodyweight home circuit',
+  bubblePrompt: 'How about a 15-min bodyweight home circuit?',
+  subtitle: 'A steady, low-impact strength sequence right in your living room with no gear needed.',
   fullDescription:
     'A calm 15-minute bodyweight strength sequence using slow squats, wall push-ups, and glute bridges at your own pace.',
-  detailTitle: '15-minute Home Strength',
+  detailTitle: 'Bodyweight home circuit',
   audioTitle: 'Steady Strength Guide',
   audioSubtitle: 'Bodyweight strength · 15 min',
   tip1: 'Take full rests between sets—form and comfort come first.',
@@ -266,16 +429,36 @@ const STRENGTH_HOME_PLAN: PlanItem = {
   durationMinutes: 15,
   activityKey: 'strength',
   place: 'home',
+  activities: [
+    {
+      id: 'strh-march',
+      name: 'Light warm-up march',
+      durationSeconds: 180,
+      instruction: 'March in place softly and swing your arms to warm up.',
+    },
+    {
+      id: 'strh-circuit',
+      name: 'Squats & wall push-ups',
+      durationSeconds: 540,
+      instruction: 'Alternate slow bodyweight squats and wall push-ups with easy rests.',
+    },
+    {
+      id: 'strh-cooldown',
+      name: 'Glute bridge & stretch',
+      durationSeconds: 180,
+      instruction: 'Finish with gentle bridges and a relaxed knee-to-chest hold.',
+    },
+  ],
 };
 
 const GYM_STRENGTH_PLAN: PlanItem = {
   id: 'strength-gym',
-  title: '25-minute easy gym circuit',
-  bubblePrompt: 'How about a 25-minute gym session?',
+  title: 'Easy gym circuit',
+  bubblePrompt: 'How about a 25-min easy gym circuit?',
   subtitle: 'A straightforward machine or light-weight gym session without rushing.',
   fullDescription:
     'A relaxed 25-minute gym session covering light rows, presses, and leg work with comfortable rest intervals.',
-  detailTitle: '25-minute Easy Gym Circuit',
+  detailTitle: 'Easy gym circuit',
   audioTitle: 'Calm Gym Session Notes',
   audioSubtitle: 'Gym strength · 25 min',
   tip1: 'Start with a lighter weight than you think you need for the first set.',
@@ -286,18 +469,38 @@ const GYM_STRENGTH_PLAN: PlanItem = {
   durationMinutes: 25,
   activityKey: 'strength',
   place: 'gym',
+  activities: [
+    {
+      id: 'gym-warmup',
+      name: 'Treadmill or bike warm-up',
+      durationSeconds: 300,
+      instruction: 'Five easy minutes at a light conversational pace.',
+    },
+    {
+      id: 'gym-machines',
+      name: 'Light push-pull-legs circuit',
+      durationSeconds: 900,
+      instruction: 'Two comfortable sets each of seated row, chest press, and leg press.',
+    },
+    {
+      id: 'gym-cooldown',
+      name: 'Full-body cool-down stretch',
+      durationSeconds: 300,
+      instruction: 'Loosen shoulders, back, and hips before heading out.',
+    },
+  ],
 };
 
 const BREATH_RESET_PLAN: PlanItem = {
   id: 'breath',
-  title: '3-minute seated breath reset',
-  bubblePrompt: 'How about a 3-minute breath reset?',
+  title: 'Seated breath reset',
+  bubblePrompt: 'How about a 3-min seated breath reset?',
   subtitle: 'A quiet pause right where you are to slow your heart rate and clear your head.',
   fullDescription:
     'A quiet pause right where you are to slow your heart rate and clear your head. Lengthening each exhale gently signals physical safety to your nervous system whenever the day starts feeling rushed.',
-  detailTitle: '3-minute Seated Breath Reset',
+  detailTitle: 'Seated breath reset',
   audioTitle: 'Steady Horizon Breathing',
-  audioSubtitle: 'Guided breathing notes • 3 min',
+  audioSubtitle: 'Guided breathing notes · 3 min',
   tip1: 'Keep your feet flat on the floor and let your hands rest heavy on your lap.',
   tip2: 'Make each exhale slightly longer than your inhale to signal calm to your nervous system.',
   thumbnailUrl: discoverBreathUrl,
@@ -306,14 +509,29 @@ const BREATH_RESET_PLAN: PlanItem = {
   durationMinutes: 3,
   activityKey: 'other',
   place: 'home',
+  activities: [
+    {
+      id: 'br-posture',
+      name: 'Shoulder drop & posture check',
+      durationSeconds: 60,
+      instruction: 'Plant both feet flat and let your jaw and shoulders unclench.',
+    },
+    {
+      id: 'br-exhale',
+      name: 'Slow 4-6 exhale breathing',
+      durationSeconds: 120,
+      instruction: 'Inhale gently for 4 counts, then exhale smoothly for 6 counts.',
+    },
+  ],
 };
 
 const MOVEMENT_SUGGESTION_POOL: PlanItem[] = [
-  STRETCH_PLAN,
-  DEFAULT_WALK_PLAN,
-  MOBILITY_PLAN,
+  LUNCH_BREAK_RESET_PLAN,
   YOGA_FLOW_PLAN,
   CYCLING_PLAN,
+  DEFAULT_WALK_PLAN,
+  STRETCH_PLAN,
+  MOBILITY_PLAN,
   STRENGTH_HOME_PLAN,
   GYM_STRENGTH_PLAN,
   BREATH_RESET_PLAN,
@@ -321,14 +539,14 @@ const MOVEMENT_SUGGESTION_POOL: PlanItem[] = [
 
 const TOMORROW_WALK_PLAN: PlanItem = {
   id: 'tomorrow',
-  title: '15-minute walk (Moved to tomorrow)',
-  bubblePrompt: 'Move your 15-minute walk to tomorrow?',
+  title: 'Tomorrow morning walk',
+  bubblePrompt: 'Move your walk to tomorrow morning?',
   subtitle: 'Rescheduled for tomorrow morning. Take today to rest without guilt.',
   fullDescription:
     'Rescheduled for tomorrow morning. Giving yourself room to rest today keeps your weekly rhythm sustainable without guilt—your walk window is softly queued for tomorrow morning.',
-  detailTitle: 'Rescheduled Walk for Tomorrow',
+  detailTitle: 'Tomorrow morning walk',
   audioTitle: 'Quiet Evening Wind-down Notes',
-  audioSubtitle: 'Gentle pacing overview • 10 min',
+  audioSubtitle: 'Gentle pacing overview · 15 min',
   tip1: 'Planned for tomorrow at 9:30 AM before your calendar fills up.',
   tip2: 'Today is officially a recharge window. Rest is an essential part of the journey.',
   thumbnailUrl: discoverTrailUrl,
@@ -337,6 +555,26 @@ const TOMORROW_WALK_PLAN: PlanItem = {
   durationMinutes: 15,
   activityKey: 'walking',
   place: 'outdoors',
+  activities: [
+    {
+      id: 'tmw-warmup',
+      name: 'Gentle ankle warm-up',
+      durationSeconds: 120,
+      instruction: 'Wake up your calves and ankles before stepping outside.',
+    },
+    {
+      id: 'tmw-walk',
+      name: 'Easy morning stroll',
+      durationSeconds: 660,
+      instruction: 'Enjoy fresh morning light at an unhurried pace.',
+    },
+    {
+      id: 'tmw-stretch',
+      name: 'Post-walk calf stretch',
+      durationSeconds: 120,
+      instruction: 'Take one relaxed minute per side when you return.',
+    },
+  ],
 };
 
 const REST_DAY_PLAN: PlanItem = {
@@ -774,6 +1012,7 @@ interface CardContentWipeRowProps {
   shouldReduceMotion: boolean;
   isCenterCard: boolean;
   cardState: 'suggested' | 'accepted' | 'completed';
+  variant?: 'default' | 'no-avatar-hero';
   isThumbnailHiddenForDetail: boolean;
   cardContainerRef: React.RefObject<HTMLDivElement | null>;
   cardSweepGlowRef: React.RefObject<HTMLDivElement | null>;
@@ -793,6 +1032,7 @@ function CardContentWipeRow({
   shouldReduceMotion,
   isCenterCard,
   cardState,
+  variant = 'default',
   isThumbnailHiddenForDetail,
   cardContainerRef,
   cardSweepGlowRef,
@@ -984,9 +1224,64 @@ function CardContentWipeRow({
     };
   }, [wipeAnim?.runId, shouldReduceMotion, cardContainerRef, cardSweepGlowRef, onWipeComplete]);
 
-  if (!wipeAnim) {
-    return (
-      <div className="flex items-center justify-between gap-2.5">
+  const titlePressOriginRef = useRef<{ x: number; y: number; movedOver8px: boolean } | null>(null);
+
+  const isHeroVariant = variant === 'no-avatar-hero';
+
+  const renderInteractiveTitleBlock = (plan: PlanItem, interactive: boolean) => {
+    const comboMeta = isHeroVariant
+      ? formatDurationFirstComboMeta(plan.activities, plan.durationMinutes)
+      : formatComboMetaSummary(plan.activities, plan.durationMinutes);
+
+    const content = isHeroVariant ? (
+      <>
+        <div className="flex items-start justify-between gap-2">
+          <h2
+            style={{
+              fontSize: '22px',
+              lineHeight: '28px',
+              fontWeight: 650,
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
+              overflow: 'hidden',
+            }}
+            className={`tracking-[-0.022em] text-[#1C1C1E] ${
+              interactive ? 'group-hover:text-[#5E5BAE] transition-colors' : ''
+            }`}
+          >
+            {plan.title}
+          </h2>
+          <ChevronRight
+            aria-hidden="true"
+            className="w-[18px] h-[18px] mt-[5px] shrink-0 text-[#9B95AC] group-hover:text-[#5E5BAE] transition-colors stroke-[2.2]"
+          />
+        </div>
+        {comboMeta && (
+          <p
+            data-card-combo-meta="true"
+            className="mt-1 text-[13px] leading-[18px] font-medium text-[#6C687A] tabular-nums truncate"
+          >
+            {comboMeta}
+          </p>
+        )}
+        {plan.subtitle && (
+          <p
+            data-card-combo-purpose="true"
+            style={{
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
+              overflow: 'hidden',
+            }}
+            className="mt-1.5 text-[13.5px] leading-[19px] font-normal text-[#5E5A69] m-0"
+          >
+            {plan.subtitle}
+          </p>
+        )}
+      </>
+    ) : (
+      <>
         <h2
           style={{
             display: '-webkit-box',
@@ -994,12 +1289,96 @@ function CardContentWipeRow({
             WebkitBoxOrient: 'vertical',
             overflow: 'hidden',
           }}
-          className="genki-mobile-row-title text-[16.5px] sm:text-[17px] font-bold tracking-[-0.02em] text-[#1C1C1E] leading-snug flex-1"
+          className={`genki-mobile-row-title text-[16.5px] sm:text-[17px] font-bold tracking-[-0.02em] text-[#1C1C1E] leading-snug ${
+            interactive ? 'group-hover:text-[#5E5BAE] transition-colors' : ''
+          }`}
         >
-          {displayPlan.title}
+          {plan.title}
         </h2>
+        {comboMeta && (
+          <p
+            data-card-combo-meta="true"
+            className="mt-0.5 text-[13px] leading-[18px] font-medium text-[#6C687A] tabular-nums truncate"
+          >
+            {comboMeta}
+          </p>
+        )}
+      </>
+    );
 
-        {cardState !== 'suggested' && (
+    if (!interactive) {
+      return <div className="flex-1 min-w-0">{content}</div>;
+    }
+
+    return (
+      <button
+        type="button"
+        tabIndex={0}
+        data-card-action="open-title-detail"
+        aria-label={`View details: ${plan.title}`}
+        onPointerDown={(e) => {
+          titlePressOriginRef.current = { x: e.clientX, y: e.clientY, movedOver8px: false };
+        }}
+        onPointerMove={(e) => {
+          if (!titlePressOriginRef.current) return;
+          const dist = Math.hypot(
+            e.clientX - titlePressOriginRef.current.x,
+            e.clientY - titlePressOriginRef.current.y
+          );
+          if (dist > 8) {
+            titlePressOriginRef.current.movedOver8px = true;
+          }
+        }}
+        onTouchStart={(e) => {
+          const touch = e.touches[0];
+          if (!touch) return;
+          titlePressOriginRef.current = { x: touch.clientX, y: touch.clientY, movedOver8px: false };
+        }}
+        onTouchMove={(e) => {
+          if (!titlePressOriginRef.current) return;
+          const touch = e.touches[0];
+          if (!touch) return;
+          const dist = Math.hypot(
+            touch.clientX - titlePressOriginRef.current.x,
+            touch.clientY - titlePressOriginRef.current.y
+          );
+          if (dist > 8) {
+            titlePressOriginRef.current.movedOver8px = true;
+          }
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          const origin = titlePressOriginRef.current;
+          titlePressOriginRef.current = null;
+          const movedFromOrigin =
+            origin &&
+            (origin.movedOver8px ||
+              (e.clientX !== 0 &&
+                e.clientY !== 0 &&
+                Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 8));
+          if (
+            movedFromOrigin ||
+            didSwipeCarouselRef.current ||
+            performance.now() - lastCarouselSwipeTimeRef.current < 240
+          ) {
+            e.preventDefault();
+            return;
+          }
+          onOpenDetail();
+        }}
+        className="genki-mobile-focus flex-1 min-w-0 text-left bg-transparent border-0 p-0 m-0 cursor-pointer group active:opacity-80 transition-opacity focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE] rounded-[8px]"
+      >
+        {content}
+      </button>
+    );
+  };
+
+  if (!wipeAnim) {
+    return (
+      <div className="flex items-start justify-between gap-2.5">
+        {renderInteractiveTitleBlock(displayPlan, isCenterCard)}
+
+        {!isHeroVariant && cardState !== 'suggested' && (
           <SuggestionMediaThumbnail
             src={displayPlan.thumbnailUrl}
             title={displayPlan.title}
@@ -1024,20 +1403,10 @@ function CardContentWipeRow({
     >
       <div ref={stageRef} className="relative overflow-hidden">
         {/* Bottom layer: Final new plan content */}
-        <div ref={newLayerRef} className="flex items-center justify-between gap-2.5">
-          <h2
-            style={{
-              display: '-webkit-box',
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: 'vertical',
-              overflow: 'hidden',
-            }}
-            className="genki-mobile-row-title text-[16.5px] sm:text-[17px] font-bold tracking-[-0.02em] text-[#1C1C1E] leading-snug flex-1"
-          >
-            {wipeAnim.newPlan.title}
-          </h2>
+        <div ref={newLayerRef} className="flex items-start justify-between gap-2.5">
+          {renderInteractiveTitleBlock(wipeAnim.newPlan, isCenterCard)}
 
-          {cardState !== 'suggested' && (
+          {!isHeroVariant && cardState !== 'suggested' && (
             <SuggestionMediaThumbnail
               src={wipeAnim.newPlan.thumbnailUrl}
               title={wipeAnim.newPlan.title}
@@ -1057,21 +1426,11 @@ function CardContentWipeRow({
         <div
           ref={oldLayerRef}
           aria-hidden="true"
-          className="absolute top-0 inset-x-0 pointer-events-none select-none flex items-center justify-between gap-2.5"
+          className="absolute top-0 inset-x-0 pointer-events-none select-none flex items-start justify-between gap-2.5"
         >
-          <h2
-            style={{
-              display: '-webkit-box',
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: 'vertical',
-              overflow: 'hidden',
-            }}
-            className="genki-mobile-row-title text-[16.5px] sm:text-[17px] font-bold tracking-[-0.02em] text-[#1C1C1E] leading-snug flex-1"
-          >
-            {wipeAnim.oldPlan.title}
-          </h2>
+          {renderInteractiveTitleBlock(wipeAnim.oldPlan, false)}
 
-          {cardState !== 'suggested' && (
+          {!isHeroVariant && cardState !== 'suggested' && (
             <CardStaticThumbPreview
               src={wipeAnim.oldPlan.thumbnailUrl}
               title={wipeAnim.oldPlan.title}
@@ -1277,9 +1636,9 @@ export default function App() {
       3
     );
     const baseCards: { id: string; plan: PlanItem }[] = [
-      { id: 'card-0', plan: preferredPlans[0] ?? STRETCH_PLAN },
-      { id: 'card-1', plan: preferredPlans[1] ?? DEFAULT_WALK_PLAN },
-      { id: 'card-2', plan: preferredPlans[2] ?? MOBILITY_PLAN },
+      { id: 'card-0', plan: preferredPlans[0] ?? LUNCH_BREAK_RESET_PLAN },
+      { id: 'card-1', plan: preferredPlans[1] ?? YOGA_FLOW_PLAN },
+      { id: 'card-2', plan: preferredPlans[2] ?? CYCLING_PLAN },
     ];
     return baseCards.map(({ id, plan }) => {
       const taskInstanceId = `today-task::${todayKey}::${id}`;
@@ -1396,10 +1755,9 @@ export default function App() {
     const now = new Date();
     const dateKey = toLocalDateKey(now);
     const stableLogicalTaskId = card.taskInstanceId;
+    const computedMinutes = getPlanTotalMinutes(card.plan.activities, card.plan.durationMinutes);
     const plannedDurationMinutes =
-      typeof card.plan.durationMinutes === 'number'
-        ? card.plan.durationMinutes
-        : inferDurationMinutes(card.plan.title);
+      computedMinutes > 0 ? computedMinutes : inferDurationMinutes(card.plan.title);
     const exerciseType = mapActivityCategoryToExerciseType(category, card.plan.id);
 
     setCardsState((prev) =>
@@ -1761,11 +2119,59 @@ export default function App() {
   }, [bubbleDisplayMode]);
 
   
-  // Avatar mode: '3d' procedural fur character (default) or '2d' static fallback
-  const [avatarMode, setAvatarMode] = useState<'3d' | '2d'>('3d');
+  // Global Nova avatar display mode: '3d' (default official), 'static' (alpha PNG, no WebGL/motion), or 'none' (direct 3-card Today, no avatar/WebGL)
+  const [avatarMode, setAvatarMode] = useState<AvatarDisplayMode>(() => loadAvatarDisplayMode());
+  const [isAvatarModeMenuOpen, setIsAvatarModeMenuOpen] = useState<boolean>(false);
+  const avatarModeMenuRef = useRef<HTMLDivElement | null>(null);
+  const avatarModeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const isNoAvatarMode = avatarMode === 'none';
+  const isStaticAvatarMode = avatarMode === 'static';
+  const isExpandedCardsVisible = isNoAvatarMode || isPlanCardOpen;
   const [shouldMountToday3D, setShouldMountToday3D] = useState<boolean>(false);
   const [isAvatarFirstFrameReady, setIsAvatarFirstFrameReady] = useState<boolean>(false);
-  const [isHomeLayoutReady, setIsHomeLayoutReady] = useState<boolean>(false);
+  const [isHomeLayoutReady, setIsHomeLayoutReady] = useState<boolean>(() => avatarMode === 'none');
+
+  const handleSelectAvatarMode = useCallback((nextMode: AvatarDisplayMode) => {
+    saveAvatarDisplayMode(nextMode);
+    setAvatarMode(nextMode);
+    setIsAvatarModeMenuOpen(false);
+    if (nextMode !== '3d') {
+      setShouldMountToday3D(false);
+      setIsAvatarFirstFrameReady(false);
+    }
+    if (nextMode === 'none') {
+      setIsHomeLayoutReady(true);
+    }
+  }, []);
+
+  // Close the Today avatar debug menu on outside click, Escape, or tab change
+  useEffect(() => {
+    if (!isAvatarModeMenuOpen) return;
+    if (activeTab !== 'Today') {
+      setIsAvatarModeMenuOpen(false);
+      return;
+    }
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (avatarModeMenuRef.current?.contains(target)) return;
+      if (avatarModeBtnRef.current?.contains(target)) return;
+      setIsAvatarModeMenuOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setIsAvatarModeMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handlePointerDown, true);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown, true);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [isAvatarModeMenuOpen, activeTab]);
 
   // Hydrate isolated dev preview profile asynchronously ONLY when activePreviewProfileId is active
   // (never loaded in production shared deployments without ?preview=plan-review).
@@ -1907,6 +2313,7 @@ export default function App() {
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [isChatSheetExited, setIsChatSheetExited] = useState(true);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const savedGeneralChatRef = useRef<ChatMessage[]>([]);
   const [sheetInput, setSheetInput] = useState('');
   const [inputPlaceholder, setInputPlaceholder] = useState('Type your response…');
   const [activePlanChat, setActivePlanChat] = useState<PlanNovaChatRequest | null>(null);
@@ -2140,9 +2547,13 @@ export default function App() {
     };
   }, [activeTab, getLiveHomeAvatarRect]);
 
-  // Synchronize home avatar position on frameSize or tab changes
+  // Synchronize home avatar position on frameSize, tab, or avatarMode changes
   useEffect(() => {
     if (activeTab !== 'Today') return;
+    if (avatarMode === 'none') {
+      setIsHomeLayoutReady(true);
+      return;
+    }
     const updateHome = () => {
       const rect = getLiveHomeAvatarRect();
       if (rect && rect.width > 0 && rect.height > 0) {
@@ -2159,7 +2570,7 @@ export default function App() {
     updateHome();
     const timer = setTimeout(updateHome, 60);
     return () => clearTimeout(timer);
-  }, [frameSize, activeTab, getLiveHomeAvatarRect]);
+  }, [frameSize, activeTab, avatarMode, getLiveHomeAvatarRect]);
 
   // App-level first-entrance animation & typewriter state for Today Nova bubble (plays once per app launch)
   const bubbleEntranceRef = useRef<HTMLDivElement>(null);
@@ -2228,7 +2639,7 @@ export default function App() {
     };
   }, [clearInitialBubbleEntranceTimers]);
 
-  const isAvatarDisplayed = avatarMode === '2d' || isAvatarFirstFrameReady;
+  const isAvatarDisplayed = avatarMode !== '3d' || isAvatarFirstFrameReady;
   const isBubbleShownOnToday = isRestDay || !hasAnyAcceptedOrCompleted;
 
   // Trigger bubble pop-in & typewriter strictly once on first Today launch when layout + Avatar are ready
@@ -2242,7 +2653,7 @@ export default function App() {
     if (hasFinishedInitialBubbleEntranceRef.current || isEntranceRunningRef.current) {
       return;
     }
-    if (activeTab !== 'Today' || isPlanCardOpen || isChatOpen || !isHomeLayoutReady || !isAvatarDisplayed) {
+    if (activeTab !== 'Today' || isExpandedCardsVisible || isChatOpen || !isHomeLayoutReady || !isAvatarDisplayed) {
       return;
     }
     if (!isBubbleShownOnToday) {
@@ -2334,7 +2745,7 @@ export default function App() {
   }, [
     shouldReduceMotion,
     activeTab,
-    isPlanCardOpen,
+    isExpandedCardsVisible,
     isChatOpen,
     isHomeLayoutReady,
     isAvatarDisplayed,
@@ -2349,7 +2760,7 @@ export default function App() {
   useEffect(() => {
     const isActiveOrPending =
       isEntranceRunningRef.current || isBubbleTypewriterActive || bubbleEntrancePhase === 'entering';
-    const leftBubbleView = activeTab !== 'Today' || isPlanCardOpen || isChatOpen || !isBubbleShownOnToday;
+    const leftBubbleView = activeTab !== 'Today' || isExpandedCardsVisible || isChatOpen || !isBubbleShownOnToday;
     const textChangedMidTyping =
       isActiveOrPending &&
       bubbleTypewriterTargetTextRef.current !== '' &&
@@ -2360,7 +2771,7 @@ export default function App() {
     }
   }, [
     activeTab,
-    isPlanCardOpen,
+    isExpandedCardsVisible,
     isChatOpen,
     isBubbleShownOnToday,
     fullBubbleText,
@@ -2436,7 +2847,7 @@ export default function App() {
     const ro = new ResizeObserver(() => updateHeight());
     ro.observe(el);
     return () => ro.disconnect();
-  }, [planState, currentPlan, isPlanCardOpen]);
+  }, [planState, currentPlan, isExpandedCardsVisible]);
 
   // Dynamically observe companion bubble/board content height for 240ms ease-in-out transition
   useEffect(() => {
@@ -2593,14 +3004,21 @@ export default function App() {
       if (e.key === 'Escape') {
         if (isDetailOpen) {
           closeDetailWithTransition();
-        } else if (!isChatOpen && isPlanCardOpen) {
+        } else if (!isChatOpen && !isNoAvatarMode && isPlanCardOpen) {
           setIsPlanCardOpen(false);
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isDetailOpen, isChatOpen, isPlanCardOpen, closeDetailWithTransition]);
+  }, [isDetailOpen, isChatOpen, isNoAvatarMode, isPlanCardOpen, closeDetailWithTransition]);
+
+  // Keep avatar transitionPhase settled when not in 3D mode (no flying character animation)
+  useEffect(() => {
+    if (avatarMode !== '3d') {
+      setTransitionPhase(isChatOpen ? 'open' : 'idle');
+    }
+  }, [avatarMode, isChatOpen]);
 
   // Coordinated Transition Open / Close triggers
   const openChatWithTransition = useCallback((chatSetup?: () => void) => {
@@ -2608,27 +3026,26 @@ export default function App() {
     setActivePlanChat(null);
     setPlanChatTextEvent(null);
     lastPlanUserMessageRef.current = '';
-    const liveRect = getLiveHomeAvatarRect();
-    if (liveRect && liveRect.width > 0) {
-      setHomeAvatarRect(liveRect);
+    if (avatarMode === '3d') {
+      const liveRect = getLiveHomeAvatarRect();
+      if (liveRect && liveRect.width > 0) {
+        setHomeAvatarRect(liveRect);
+      }
     }
     if (chatSetup) chatSetup();
     setIsChatSheetExited(false);
     setIsChatOpen(true);
-    setTransitionPhase('opening');
-  }, [cancelPendingAndActiveCardUpdate, getLiveHomeAvatarRect]);
+    setTransitionPhase(avatarMode === '3d' ? 'opening' : 'open');
+  }, [avatarMode, cancelPendingAndActiveCardUpdate, getLiveHomeAvatarRect]);
 
   const openPlanNovaChat = useCallback((request: PlanNovaChatRequest) => {
     adjustSessionRef.current = null;
-    setActivePlanChat(request);
-    setPlanChatTextEvent(null);
-    lastPlanUserMessageRef.current = '';
-    setSheetInput('');
-    setInputPlaceholder(request.inputPlaceholder || 'Type to update draft…');
-    isNearBottomRef.current = true;
-    const handlesLocally = 'handlesThreadLocally' in request && request.handlesThreadLocally;
-    setChatMessages(
-      handlesLocally || !request.introMessage
+    setChatMessages((prev) => {
+      if (prev.length > 0 && !prev[0]?.id?.startsWith('plan-intro-')) {
+        savedGeneralChatRef.current = prev;
+      }
+      const handlesLocally = 'handlesThreadLocally' in request && request.handlesThreadLocally;
+      return handlesLocally || !request.introMessage
         ? []
         : [
             {
@@ -2636,12 +3053,18 @@ export default function App() {
               sender: 'ai',
               text: request.introMessage,
             },
-          ]
-    );
+          ];
+    });
+    setActivePlanChat(request);
+    setPlanChatTextEvent(null);
+    lastPlanUserMessageRef.current = '';
+    setSheetInput('');
+    setInputPlaceholder(request.inputPlaceholder || 'Type to update draft…');
+    isNearBottomRef.current = true;
     setIsChatSheetExited(false);
     setIsChatOpen(true);
-    setTransitionPhase('opening');
-  }, []);
+    setTransitionPhase(avatarMode === '3d' ? 'opening' : 'open');
+  }, [avatarMode]);
 
   const scrollPlanChatToBottom = useCallback(() => {
     isNearBottomRef.current = true;
@@ -2667,18 +3090,20 @@ export default function App() {
   }, []);
 
   const closeChatWithTransition = useCallback(() => {
-    const liveRect = getLiveHomeAvatarRect();
-    if (liveRect && liveRect.width > 0) {
-      setHomeAvatarRect(liveRect);
+    if (avatarMode === '3d') {
+      const liveRect = getLiveHomeAvatarRect();
+      if (liveRect && liveRect.width > 0) {
+        setHomeAvatarRect(liveRect);
+      }
     }
     setIsChatOpen(false);
     setActivePlanChat(null);
     setPlanChatTextEvent(null);
     lastPlanUserMessageRef.current = '';
-    setTransitionPhase('closing');
+    setTransitionPhase(avatarMode === '3d' ? 'closing' : 'idle');
     setIsTyping(false);
     if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
-  }, [getLiveHomeAvatarRect]);
+  }, [avatarMode, getLiveHomeAvatarRect]);
 
   // Monitor user scrolling: if user scrolls up, do not force scroll down on new messages
   const handleChatScroll = useCallback(() => {
@@ -2920,9 +3345,13 @@ export default function App() {
           option.targetPlan.activityCategory ??
           inferActivityCategory(option.targetPlan.id, option.targetPlan.title);
         const nextExerciseType = mapActivityCategoryToExerciseType(nextCat, option.targetPlan.id);
+        const computedNextMinutes = getPlanTotalMinutes(
+          option.targetPlan.activities,
+          option.targetPlan.durationMinutes
+        );
         const nextPlannedDur =
-          typeof option.targetPlan.durationMinutes === 'number'
-            ? option.targetPlan.durationMinutes
+          computedNextMinutes > 0
+            ? computedNextMinutes
             : inferDurationMinutes(option.targetPlan.title);
         updatePlanStore((prev) =>
           recordAlternativePlanReplacement(prev, {
@@ -3189,13 +3618,21 @@ export default function App() {
     openChatWithTransition(() => {
       adjustSessionRef.current = null;
       setInputPlaceholder('Type your response…');
-      setChatMessages([
-        {
-          id: 'msg-open-input',
-          sender: 'ai',
-          text: "Hi! How's your day shaping up? Tell me whatever is on your mind."
+      setChatMessages((prev) => {
+        if (prev.length > 0 && !prev[0]?.id?.startsWith('plan-intro-')) {
+          return prev;
         }
-      ]);
+        if (savedGeneralChatRef.current.length > 0) {
+          return savedGeneralChatRef.current;
+        }
+        return [
+          {
+            id: 'msg-open-input',
+            sender: 'ai',
+            text: "Hi! How's your day shaping up? Tell me whatever is on your mind."
+          }
+        ];
+      });
     });
   }, [openChatWithTransition]);
 
@@ -3312,7 +3749,13 @@ export default function App() {
         text: `Got it! Listening to your body is what matters most. ${preferredQuickAlt.bubblePrompt.replace(/\?$/, '')} or taking today off?`,
         options: [
           {
-            label: `Sounds good (${preferredQuickAlt.durationMinutes ? `${preferredQuickAlt.durationMinutes}-min ` : ''}${preferredQuickAlt.activityKey || 'stretch'})`,
+            label: `Sounds good (${(() => {
+              const altMins = getPlanTotalMinutes(
+                preferredQuickAlt.activities,
+                preferredQuickAlt.durationMinutes
+              );
+              return altMins > 0 ? `${altMins}-min ` : '';
+            })()}${preferredQuickAlt.activityKey || 'stretch'})`,
             action: 'accept',
             targetPlan: preferredQuickAlt
           },
@@ -3477,7 +3920,7 @@ export default function App() {
     expectedCardIdDuringWipeRef.current = update.cardId;
     cancelHoldImmediate();
 
-    const needsCarouselCenter = activeCardIndexRef.current !== targetIdx || !isPlanCardOpen;
+    const needsCarouselCenter = activeCardIndexRef.current !== targetIdx || !isExpandedCardsVisible;
     if (needsCarouselCenter) {
       centerCarouselOnCardIdx(targetIdx);
     } else {
@@ -3534,7 +3977,7 @@ export default function App() {
     isDetailOpen,
     pendingPlanUpdate,
     cardsState,
-    isPlanCardOpen,
+    isExpandedCardsVisible,
     activeVirtualIndex,
     cancelHoldImmediate,
     centerCarouselOnCardIdx,
@@ -3550,7 +3993,7 @@ export default function App() {
 
     if (
       activeTab !== 'Today' ||
-      !isPlanCardOpen ||
+      !isExpandedCardsVisible ||
       isDetailOpen ||
       isChatOpen ||
       (!isProgrammaticCenteringRef.current && !activeSlotMatches)
@@ -3559,7 +4002,7 @@ export default function App() {
     }
   }, [
     activeTab,
-    isPlanCardOpen,
+    isExpandedCardsVisible,
     isDetailOpen,
     isChatOpen,
     activeVirtualIndex,
@@ -3576,12 +4019,20 @@ export default function App() {
     });
   }, []);
 
-  // Carousel card width & horizontal step (leaves ~40px on each side of 393px screen for peeking cards)
+  // Carousel card width & horizontal step:
+  // - 3D / Static avatar: compact floating card (~312px on 393px screen)
+  // - No avatar: enlarged combo card (availableWidth - 40px => 353px on 393px, 335px on 375px)
+  //   with side-card step tuned so scaled neighbors (0.925x) visibly peek on both edges.
   const carouselCardWidth = useMemo(
-    () => Math.min(312, Math.max(268, frameSize.width - 80)),
-    [frameSize.width]
+    () =>
+      isNoAvatarMode
+        ? Math.min(400, Math.max(295, frameSize.width - 40))
+        : Math.min(312, Math.max(268, frameSize.width - 80)),
+    [frameSize.width, isNoAvatarMode]
   );
-  const carouselStepX = carouselCardWidth + 14;
+  const carouselStepX = isNoAvatarMode
+    ? Math.round(carouselCardWidth * 0.9625 + 9)
+    : carouselCardWidth + 14;
   const virtualSlots = useMemo(
     () => [-3, -2, -1, 0, 1, 2, 3].map((offset) => activeVirtualIndex + offset),
     [activeVirtualIndex]
@@ -3643,7 +4094,7 @@ export default function App() {
   }, [canRotateBubble, cardsState, unskippedCardIndices, finishInitialBubbleEntranceImmediately]);
 
   const handleBubbleWheel = useCallback((e: React.WheelEvent<HTMLElement>) => {
-    if (isPlanCardOpen || !canRotateBubble) return;
+    if (isExpandedCardsVisible || !canRotateBubble) return;
     if (Math.abs(e.deltaY) >= 12 && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
       const now = performance.now();
       if (now - lastBubbleSwipeTimeRef.current < 280) return;
@@ -3651,10 +4102,10 @@ export default function App() {
       const step: 1 | -1 = e.deltaY > 0 ? 1 : -1;
       stepBubbleSuggestion(step);
     }
-  }, [isPlanCardOpen, canRotateBubble, stepBubbleSuggestion]);
+  }, [isExpandedCardsVisible, canRotateBubble, stepBubbleSuggestion]);
 
   useEffect(() => {
-    if (isPlanCardOpen || !canRotateBubble) {
+    if (isExpandedCardsVisible || !canRotateBubble) {
       bubbleDragRef.current = null;
       setIsDraggingBubble(false);
       setBubbleDragY(0);
@@ -3740,7 +4191,7 @@ export default function App() {
       window.removeEventListener('touchend', onTouchEnd);
       window.removeEventListener('touchcancel', onTouchEnd);
     };
-  }, [isPlanCardOpen, canRotateBubble, stepBubbleSuggestion]);
+  }, [isExpandedCardsVisible, canRotateBubble, stepBubbleSuggestion]);
 
   const handleCarouselPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -3772,7 +4223,7 @@ export default function App() {
 
   // Global drag tracking for the 3-card suggestion carousel
   useEffect(() => {
-    if (!isPlanCardOpen) {
+    if (!isExpandedCardsVisible) {
       carouselDragRef.current = null;
       setIsDraggingCarousel(false);
       setDragDeltaX(0);
@@ -3869,7 +4320,7 @@ export default function App() {
       window.removeEventListener('touchend', onTouchEnd);
       window.removeEventListener('touchcancel', onTouchEnd);
     };
-  }, [isPlanCardOpen, cancelHold]);
+  }, [isExpandedCardsVisible, cancelHold]);
 
   // Handle touch moving outside button boundary (finger slide out)
   const handleTouchMove = (e: React.TouchEvent<HTMLButtonElement>) => {
@@ -4019,89 +4470,118 @@ export default function App() {
           <div className="absolute -bottom-8 -right-8 w-64 h-44 rounded-full bg-radial from-[#FAD0E5]/55 via-[#F6DFED]/25 to-transparent blur-2xl" />
         </div>
 
-        {/* Continuous Unified 3D Nova Avatar (Flies seamlessly between Home and Chat Drawer; stays mounted across tabs) */}
-        <motion.div
-          id="today-unified-avatar-container"
-          aria-hidden={activeTab !== 'Today'}
-          style={{
-            visibility: activeTab === 'Today' ? 'visible' : 'hidden',
-            opacity: activeTab === 'Today' ? 1 : 0,
-            pointerEvents: activeTab === 'Today' ? 'auto' : 'none',
-          }}
-          className={`absolute flex items-center justify-center select-none ${
-            activeTab !== 'Today'
-              ? 'invisible opacity-0 pointer-events-none -z-10'
-              : isChatOpen || transitionPhase !== 'idle'
-              ? 'visible opacity-100 z-50 pointer-events-auto'
-              : 'visible opacity-100 z-25 pointer-events-auto'
-          }`}
-          initial={false}
-          animate={{
-            top: isChatOpen ? drawerTop : homeAvatarRect.top,
-            left: isChatOpen ? drawerLeft : homeAvatarRect.left,
-            width: isChatOpen ? drawerWidth : homeAvatarRect.width,
-            height: isChatOpen ? drawerHeight : homeAvatarRect.height,
-          }}
-          transition={
-            transitionPhase === 'idle' && !isChatOpen
-              ? { duration: 0 }
-              : shouldReduceMotion
-              ? { duration: 0.05 }
-              : {
-                  duration: isChatOpen ? 0.42 : 0.36,
-                  ease: isChatOpen ? [0.32, 0.72, 0, 1] : [0.25, 1, 0.5, 1],
-                }
-          }
-          onAnimationComplete={() => {
-            if (!isChatOpen) {
-              setTransitionPhase('idle');
-            } else {
-              setTransitionPhase('open');
+        {/* Continuous Unified Nova Avatar:
+            - 3D avatar: flies seamlessly between Home and Chat Drawer with full 3D WebGL fur & animations
+            - Static avatar: completely stationary alpha-transparent PNG on Today Home (no breathing/blinking/boop/flying, no WebGL)
+            - No avatar: unmounted completely (no avatar, no WebGL) */}
+        {avatarMode === '3d' && (
+          <motion.div
+            id="today-unified-avatar-container"
+            data-avatar-mode="3d"
+            aria-hidden={activeTab !== 'Today'}
+            style={{
+              visibility: activeTab === 'Today' ? 'visible' : 'hidden',
+              opacity: activeTab === 'Today' ? 1 : 0,
+              pointerEvents: activeTab === 'Today' ? 'auto' : 'none',
+            }}
+            className={`absolute flex items-center justify-center select-none ${
+              activeTab !== 'Today'
+                ? 'invisible opacity-0 pointer-events-none -z-10'
+                : isChatOpen || transitionPhase !== 'idle'
+                ? 'visible opacity-100 z-50 pointer-events-auto'
+                : 'visible opacity-100 z-25 pointer-events-auto'
+            }`}
+            initial={false}
+            animate={{
+              top: isChatOpen ? drawerTop : homeAvatarRect.top,
+              left: isChatOpen ? drawerLeft : homeAvatarRect.left,
+              width: isChatOpen ? drawerWidth : homeAvatarRect.width,
+              height: isChatOpen ? drawerHeight : homeAvatarRect.height,
+            }}
+            transition={
+              transitionPhase === 'idle' && !isChatOpen
+                ? { duration: 0 }
+                : shouldReduceMotion
+                ? { duration: 0.05 }
+                : {
+                    duration: isChatOpen ? 0.42 : 0.36,
+                    ease: isChatOpen ? [0.32, 0.72, 0, 1] : [0.25, 1, 0.5, 1],
+                  }
             }
-          }}
-        >
-          {/* Soft lilac & warm blush halo behind character (subtler when docked) */}
-          <motion.div 
-            animate={{ opacity: isChatOpen ? 0.35 : 0.85, scale: isChatOpen ? 0.85 : 1 }}
-            transition={{ duration: isChatOpen ? 0.25 : 0.32 }}
-            className="absolute inset-1 rounded-full bg-radial from-[#F4EEFE]/90 via-[#FDF1F5]/45 to-transparent blur-2xl pointer-events-none -z-10" 
-          />
+            onAnimationComplete={() => {
+              if (!isChatOpen) {
+                setTransitionPhase('idle');
+              } else {
+                setTransitionPhase('open');
+              }
+            }}
+          >
+            {/* Soft lilac & warm blush halo behind character (subtler when docked) */}
+            <motion.div 
+              animate={{ opacity: isChatOpen ? 0.35 : 0.85, scale: isChatOpen ? 0.85 : 1 }}
+              transition={{ duration: isChatOpen ? 0.25 : 0.32 }}
+              className="absolute inset-1 rounded-full bg-radial from-[#F4EEFE]/90 via-[#FDF1F5]/45 to-transparent blur-2xl pointer-events-none -z-10" 
+            />
 
+            <div
+              className={`w-full h-full relative flex items-center justify-center ${
+                activeTab === 'Today' ? 'pointer-events-auto' : 'pointer-events-none'
+              }`}
+            >
+              {!isAvatarFirstFrameReady && (
+                <FurryNovaStaticAvatar
+                  size={isChatOpen ? drawerWidth : homeAvatarRect.width}
+                  isListening={isChatOpen && (isTyping || sheetInput.trim().length > 0)}
+                  className="w-full h-full"
+                />
+              )}
+              {shouldMountToday3D && (
+                <div
+                  className={`absolute inset-0 w-full h-full transition-opacity duration-200 ${
+                    isAvatarFirstFrameReady ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                  }`}
+                >
+                  <React.Suspense fallback={null}>
+                    <LazyNovaAvatar3D
+                      isActiveTab={activeTab === 'Today' && selectedNavTab === 'Today'}
+                      isTransitioning={transitionPhase === 'opening' || transitionPhase === 'closing'}
+                      className="w-full h-full"
+                      mode="3d"
+                      isListening={isChatOpen && (isTyping || sheetInput.trim().length > 0)}
+                      onReady={() => setIsAvatarFirstFrameReady(true)}
+                      onBoop={() => {
+                        // gentle boop feedback
+                      }}
+                    />
+                  </React.Suspense>
+                </div>
+              )}
+            </div>
+          </motion.div>
+        )}
+
+        {isStaticAvatarMode && (
           <div
-            className={`w-full h-full relative flex items-center justify-center ${
-              activeTab === 'Today' ? 'pointer-events-auto' : 'pointer-events-none'
+            id="today-unified-avatar-container"
+            data-avatar-mode="static"
+            aria-hidden={activeTab !== 'Today' || isChatOpen}
+            style={{
+              visibility: activeTab === 'Today' && !isChatOpen ? 'visible' : 'hidden',
+              opacity: activeTab === 'Today' && !isChatOpen ? 1 : 0,
+              top: `${homeAvatarRect.top}px`,
+              left: `${homeAvatarRect.left}px`,
+              width: `${homeAvatarRect.width}px`,
+              height: `${homeAvatarRect.height}px`,
+            }}
+            className={`absolute flex items-center justify-center select-none pointer-events-none ${
+              activeTab !== 'Today' || isChatOpen ? '-z-10' : 'z-25'
             }`}
           >
-            {(avatarMode === '2d' || !isAvatarFirstFrameReady) && (
-              <FurryNovaStaticAvatar
-                size={isChatOpen ? drawerWidth : homeAvatarRect.width}
-                isListening={isChatOpen && (isTyping || sheetInput.trim().length > 0)}
-                className="w-full h-full"
-              />
-            )}
-            {avatarMode === '3d' && shouldMountToday3D && (
-              <div
-                className={`absolute inset-0 w-full h-full transition-opacity duration-200 ${
-                  isAvatarFirstFrameReady ? 'opacity-100' : 'opacity-0 pointer-events-none'
-                }`}
-              >
-                <React.Suspense fallback={null}>
-                  <LazyNovaAvatar3D
-                    isActiveTab={activeTab === 'Today' && selectedNavTab === 'Today'}
-                    isTransitioning={transitionPhase === 'opening' || transitionPhase === 'closing'}
-                    className="w-full h-full"
-                    mode="3d"
-                    isListening={isChatOpen && (isTyping || sheetInput.trim().length > 0)}
-                    onReady={() => setIsAvatarFirstFrameReady(true)}
-                    onBoop={() => {
-                      // gentle boop feedback
-                    }}
-                  />
-                </React.Suspense>
-              </div>
-            )}
+            <div className="w-full h-full relative flex items-center justify-center">
+              <NovaStaticImageAvatar className="w-full h-full" />
+            </div>
           </div>
-        </motion.div>
+        )}
 
         {/* Continuous Shared-Element Media Transition Element */}
         {((detailTransitionPhase === 'opening' && detailFloatingStartRect && detailTargetRect) ||
@@ -4250,19 +4730,19 @@ export default function App() {
         {/* 2. Top Header Bar (Fixed 48px outer flow height so Today header never pushes Avatar or tasks) */}
         <header
           onClick={() => {
-            if (activeTab === 'Today' && isPlanCardOpen) {
+            if (activeTab === 'Today' && !isNoAvatarMode && isPlanCardOpen) {
               setIsPlanCardOpen(false);
             }
           }}
-          className="relative px-5 pt-1 pb-1.5 h-[48px] overflow-visible shrink-0 z-20"
+          className="relative px-5 pt-1 pb-1.5 h-[48px] overflow-visible shrink-0 z-40"
         >
           {/* Today Unified Header (Kept mounted across tabs so weather PNG never re-fetches) */}
           {(() => {
             const isShortViewport = frameSize.height < 700;
-            const iconSize = isShortViewport ? 96 : 112;
+            const iconSize = isNoAvatarMode ? (isShortViewport ? 68 : 74) : isShortViewport ? 96 : 112;
             // Stable slot dimensions matching tallest weather subject (336x331 / 512) so switching states never shifts the greeting
-            const iconSlotWidth = isShortViewport ? 63 : 74;
-            const iconSlotHeight = isShortViewport ? 62 : 72;
+            const iconSlotWidth = isNoAvatarMode ? (isShortViewport ? 46 : 52) : isShortViewport ? 63 : 74;
+            const iconSlotHeight = isNoAvatarMode ? 44 : isShortViewport ? 62 : 72;
             const insets = weatherAssetSrc ? WEATHER_ASSET_INSETS[weatherAssetSrc] : null;
             const imgTop = insets ? Number((iconSlotHeight / 2 - iconSize * insets.centerYRatio).toFixed(2)) : 0;
             const imgRight = insets ? Number((-iconSize * insets.rightRatio).toFixed(2)) : 0;
@@ -4282,39 +4762,115 @@ export default function App() {
                   Genki
                 </span>
 
-                {weatherAssetSrc && (
-                  <div
-                    id="today-weather-icon-wrap"
-                    aria-hidden="true"
-                    style={{
-                      width: `${iconSlotWidth}px`,
-                      height: `${iconSlotHeight}px`,
-                    }}
-                    className="relative overflow-visible shrink-0 pointer-events-none select-none"
-                  >
-                    <img
-                      id="today-weather-icon-img"
-                      src={weatherAssetSrc}
-                      alt=""
+                <div className="relative flex items-center gap-1 shrink-0">
+                  {weatherAssetSrc && (
+                    <div
+                      id="today-weather-icon-wrap"
                       aria-hidden="true"
-                      width={iconSize}
-                      height={iconSize}
-                      decoding="async"
-                      draggable={false}
                       style={{
-                        position: 'absolute',
-                        top: `${imgTop}px`,
-                        right: `${imgRight}px`,
-                        width: `${iconSize}px`,
-                        height: `${iconSize}px`,
-                        maxWidth: 'none',
-                        objectFit: 'contain',
-                        opacity: 0.88,
+                        width: `${iconSlotWidth}px`,
+                        height: `${iconSlotHeight}px`,
                       }}
-                      className="block pointer-events-none select-none"
-                    />
+                      className="relative overflow-visible shrink-0 pointer-events-none select-none"
+                    >
+                      <img
+                        id="today-weather-icon-img"
+                        src={weatherAssetSrc}
+                        alt=""
+                        aria-hidden="true"
+                        width={iconSize}
+                        height={iconSize}
+                        decoding="async"
+                        draggable={false}
+                        style={{
+                          position: 'absolute',
+                          top: `${imgTop}px`,
+                          right: `${imgRight}px`,
+                          width: `${iconSize}px`,
+                          height: `${iconSize}px`,
+                          maxWidth: 'none',
+                          objectFit: 'contain',
+                          opacity: 0.88,
+                        }}
+                        className="block pointer-events-none select-none"
+                      />
+                    </div>
+                  )}
+
+                  {/* Compact Top-Right Avatar Debug Mode Trigger + Single-Select Radio Menu */}
+                  <div className="relative z-40 shrink-0 -mr-1.5">
+                    <button
+                      ref={avatarModeBtnRef}
+                      type="button"
+                      id="today-avatar-mode-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setIsAvatarModeMenuOpen((prev) => !prev);
+                      }}
+                      aria-label="Avatar display mode"
+                      aria-haspopup="menu"
+                      aria-expanded={isAvatarModeMenuOpen}
+                      aria-controls="today-avatar-mode-menu"
+                      title="Avatar mode"
+                      className="w-[44px] h-[44px] min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center cursor-pointer active:scale-95 transition-transform focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
+                    >
+                      <span className="w-[30px] h-[30px] rounded-full bg-white/75 hover:bg-white/95 backdrop-blur-md border border-black/[0.06] shadow-[0_2px_8px_rgba(32,26,56,0.08)] flex items-center justify-center text-[#5E5BAE] transition-colors">
+                        <SlidersHorizontal className="w-[14px] h-[14px] stroke-[2.2]" />
+                      </span>
+                    </button>
+
+                    <AnimatePresence>
+                      {isAvatarModeMenuOpen && (
+                        <motion.div
+                          ref={avatarModeMenuRef}
+                          id="today-avatar-mode-menu"
+                          role="radiogroup"
+                          aria-label="Avatar display mode"
+                          initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: -6, scale: 0.96 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: -4, scale: 0.96 }}
+                          transition={{ duration: shouldReduceMotion ? 0.05 : 0.16, ease: 'easeOut' }}
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute right-[6px] top-[44px] z-[80] w-[176px] rounded-[16px] bg-white/96 backdrop-blur-xl border border-black/[0.07] shadow-[0_12px_32px_-6px_rgba(24,20,44,0.18),0_2px_6px_rgba(24,20,44,0.06)] p-1.5 flex flex-col gap-0.5"
+                        >
+                          {AVATAR_DISPLAY_MODE_OPTIONS.map((option) => {
+                            const isSelected = avatarMode === option.value;
+                            return (
+                              <button
+                                key={option.value}
+                                type="button"
+                                role="radio"
+                                aria-checked={isSelected}
+                                data-avatar-mode-option={option.value}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSelectAvatarMode(option.value);
+                                }}
+                                className={`w-full min-h-[38px] px-2.5 py-2 rounded-[11px] flex items-center justify-between gap-2 text-left text-[13px] leading-[18px] cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#5E5BAE] ${
+                                  isSelected
+                                    ? 'bg-[#5E5BAE]/[0.10] text-[#51489A] font-semibold'
+                                    : 'text-[#211D2C] hover:bg-black/[0.04] font-medium'
+                                }`}
+                              >
+                                <span className="truncate">{option.label}</span>
+                                <span
+                                  aria-hidden="true"
+                                  className={`w-[16px] h-[16px] rounded-full flex items-center justify-center shrink-0 border transition-colors ${
+                                    isSelected
+                                      ? 'border-[#5E5BAE] bg-[#5E5BAE] text-white'
+                                      : 'border-black/20 bg-transparent'
+                                  }`}
+                                >
+                                  {isSelected && <Check className="w-[10px] h-[10px] stroke-[3]" />}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   </div>
-                )}
+                </div>
               </div>
             );
           })()}
@@ -4353,18 +4909,25 @@ export default function App() {
               setHomeAvatarRect(liveRect);
             }
           }}
-          style={{
-            paddingBottom: `${Math.max(bottomBarHeight + 16, 92)}px`,
-          }}
+          style={
+            isNoAvatarMode
+              ? {
+                  paddingTop: '16px',
+                  paddingBottom: `${Math.max(bottomBarHeight + 6, 78)}px`,
+                }
+              : {
+                  paddingBottom: `${Math.max(bottomBarHeight + 16, 92)}px`,
+                }
+          }
           className={`flex-1 relative ${
-            isPlanCardOpen ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden no-scrollbar'
-          } pt-1 flex-col items-center justify-start ${
+            isExpandedCardsVisible ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden no-scrollbar'
+          } ${isNoAvatarMode ? '' : 'pt-1'} flex-col items-center justify-start ${
             activeTab === 'Today' ? 'flex' : 'hidden'
           }`}
         >
-          {/* Click-outside backdrop: transparent hit-area across entire screen, with feathered lower glass blur (no horizontal line) */}
+          {/* Click-outside backdrop: only when expanding cards over Avatar (never in No avatar mode) */}
           <AnimatePresence>
-            {isPlanCardOpen && (
+            {!isNoAvatarMode && isPlanCardOpen && (
               <>
                 {/* Full-screen click-outside dismiss target */}
                 <motion.div
@@ -4399,7 +4962,8 @@ export default function App() {
             )}
           </AnimatePresence>
 
-          {/* Unified Companion Cluster (Top-anchored so Nova stays stationary while Bubble or 3-Row Board grows naturally below Nova) */}
+          {/* Unified Companion Cluster: omitted completely in No avatar mode so expanded cards claim the freed height */}
+          {!isNoAvatarMode && (
           <div className="w-full flex flex-col items-center justify-start shrink-0 relative z-20">
             {/* 1. Top layout spacer anchoring Nova at a stable vertical position across all states */}
             <div
@@ -4410,7 +4974,7 @@ export default function App() {
               className="w-full shrink-0 pointer-events-none"
             />
 
-            {/* 2. 3D Nova Avatar Layout Anchor / Spacer (Single persistent 3D Avatar is rendered in today-unified-avatar-container) */}
+            {/* 2. Nova Avatar Layout Anchor / Spacer (Single persistent Avatar is rendered in today-unified-avatar-container) */}
             <div
               ref={homeAvatarRef}
               aria-hidden="true"
@@ -4918,23 +5482,36 @@ export default function App() {
                                 }}
                                 className="genki-mobile-focus w-full text-left cursor-pointer active:opacity-75 transition-opacity shrink-0"
                               >
-                                {/* Col 1: Task Title (14px, 500, 20px, #34323B, max 2 lines, no strikethrough) */}
-                                <span
-                                  data-list-row-title={idx}
-                                  style={{
-                                    fontSize: '15px',
-                                    fontWeight: 500,
-                                    lineHeight: '22px',
-                                    color: '#34323B',
-                                    display: '-webkit-box',
-                                    WebkitLineClamp: 2,
-                                    WebkitBoxOrient: 'vertical',
-                                    overflow: 'hidden',
-                                    wordBreak: 'break-word',
-                                    textDecoration: 'none',
-                                  }}
-                                >
-                                  {item.plan.title}
+                                {/* Col 1: Task Title + Computed Combo Meta */}
+                                <span className="min-w-0 flex flex-col">
+                                  <span
+                                    data-list-row-title={idx}
+                                    style={{
+                                      fontSize: '15px',
+                                      fontWeight: 500,
+                                      lineHeight: '21px',
+                                      color: '#34323B',
+                                      display: '-webkit-box',
+                                      WebkitLineClamp: 2,
+                                      WebkitBoxOrient: 'vertical',
+                                      overflow: 'hidden',
+                                      wordBreak: 'break-word',
+                                      textDecoration: 'none',
+                                    }}
+                                  >
+                                    {item.plan.title}
+                                  </span>
+                                  {(() => {
+                                    const rowComboMeta = formatComboMetaSummary(
+                                      item.plan.activities,
+                                      item.plan.durationMinutes
+                                    );
+                                    return rowComboMeta ? (
+                                      <span className="text-[12px] leading-[16px] text-[#7A7688] tabular-nums mt-0.5 truncate">
+                                        {rowComboMeta}
+                                      </span>
+                                    ) : null;
+                                  })()}
                                 </span>
 
                                 {/* Col 2: Status (no capsule background, 11px, 500, 16px) */}
@@ -5033,49 +5610,50 @@ export default function App() {
                   )}
                 </AnimatePresence>
               </div>
-
-              {/* Hidden 3D/2D debug toggle preserved */}
-              <button
-                type="button"
-                onClick={() => setAvatarMode(prev => prev === '3d' ? '2d' : '3d')}
-                className="genki-mobile-focus hidden px-1.5 py-0.5 rounded-full text-[13px] font-medium text-[#8E8E93]/70 hover:text-[#5E5BAE] bg-black/[0.03] hover:bg-[#5E5BAE]/10 active:scale-95 transition-all cursor-pointer select-none border border-black/[0.04]"
-                title={avatarMode === '3d' ? "Switch to 2D Nova" : "Switch to 3D Fur Avatar"}
-                aria-label="Toggle 3D/2D Avatar"
-              >
-                {avatarMode === '3d' ? '3D' : '2D'}
-              </button>
             </div>
           </div>
+          )}
 
-          {/* 3. Floating Suggestion Card Carousel: Positioned 8–12px below Nova's visible bottom so Nova's full body & face remain clear */}
+          {/* 3. Floating Suggestion Card Carousel:
+              - In 3D/Static mode: positioned 8–12px below Nova's visible bottom
+              - In No avatar mode: directly occupies the freed main Today viewport height */}
           <AnimatePresence>
-            {isPlanCardOpen && (
+            {isExpandedCardsVisible && (
               <motion.div
                 key="today-floating-plan-card"
                 id="expanded-plan-card"
+                data-no-avatar-layout={isNoAvatarMode ? 'true' : 'false'}
                 initial={
-                  shouldReduceMotion
-                    ? { opacity: 0 }
+                  isNoAvatarMode || shouldReduceMotion
+                    ? { opacity: 1 }
                     : { opacity: 0, y: 24, scale: 0.96 }
                 }
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={
-                  shouldReduceMotion
+                  isNoAvatarMode || shouldReduceMotion
                     ? { opacity: 0 }
                     : { opacity: 0, y: 16, scale: 0.96 }
                 }
                 transition={
-                  shouldReduceMotion
+                  isNoAvatarMode || shouldReduceMotion
                     ? { duration: 0.05 }
                     : { duration: 0.32, ease: [0.32, 0.72, 0, 1] }
                 }
-                style={{
-                  bottom:
-                    frameSize.height < 700
-                      ? `${Math.max(bottomBarHeight + 8, 84)}px`
-                      : `${Math.max(bottomBarHeight + 12, 88)}px`,
-                }}
-                className="absolute inset-x-0 w-full z-30 flex flex-col items-center justify-end pointer-events-none"
+                style={
+                  isNoAvatarMode
+                    ? undefined
+                    : {
+                        bottom:
+                          frameSize.height < 700
+                            ? `${Math.max(bottomBarHeight + 8, 84)}px`
+                            : `${Math.max(bottomBarHeight + 12, 88)}px`,
+                      }
+                }
+                className={
+                  isNoAvatarMode
+                    ? 'flex-1 min-h-0 w-full z-30 flex flex-col items-center justify-between pointer-events-none'
+                    : 'absolute inset-x-0 w-full z-30 flex flex-col items-center justify-end pointer-events-none'
+                }
               >
                 {/* Carousel Track: 1:1 Horizontal Drag + Vertical Scroll Passthrough */}
                 <div
@@ -5093,7 +5671,9 @@ export default function App() {
                     }
                   }}
                   style={{ touchAction: 'pan-y' }}
-                  className="relative w-full grid grid-cols-1 grid-rows-1 place-items-center pointer-events-none select-none"
+                  className={`relative w-full grid grid-cols-1 grid-rows-1 place-items-center pointer-events-none select-none ${
+                    isNoAvatarMode ? 'flex-1 min-h-0' : ''
+                  }`}
                 >
                   {virtualSlots.map((vIdx) => {
                     const slotCardIdx = ((vIdx % 3) + 3) % 3;
@@ -5113,7 +5693,7 @@ export default function App() {
 
                     const translateX = effectiveOffset * carouselStepX;
                     const translateY = Math.pow(Math.min(absOffset, 2.2), 1.05) * 15;
-                    const rotate = -effectiveOffset * 10.5;
+                    const rotate = -effectiveOffset * (isNoAvatarMode ? 6.5 : 10.5);
                     const scale = Math.max(0.82, 1 - absOffset * 0.075);
                     const opacity =
                       absOffset <= 1.15
@@ -5136,6 +5716,18 @@ export default function App() {
                       : null;
                     const isCardPaused = pauseOverlayMode !== null;
 
+                    const isPendingOldPreview =
+                      isCenterCard &&
+                      !isChatOpen &&
+                      pendingPlanUpdate?.cardId === cardItem.id;
+                    const rowDisplayPlan = isPendingOldPreview
+                      ? pendingPlanUpdate.oldPlan
+                      : cardPlan;
+                    const rowWipeAnim =
+                      isCenterCard && activeCardWipeAnim?.cardId === cardItem.id
+                        ? activeCardWipeAnim
+                        : null;
+
                     return (
                       <div
                         key={vIdx}
@@ -5152,7 +5744,11 @@ export default function App() {
                         }}
                         style={{
                           width: `${carouselCardWidth}px`,
-                          minHeight: frameSize.height < 700 ? '172px' : '194px',
+                          ...(isNoAvatarMode
+                            ? { height: '100%' }
+                            : {
+                                minHeight: frameSize.height < 700 ? '172px' : '194px',
+                              }),
                           transform: `translate3d(${translateX.toFixed(2)}px, ${translateY.toFixed(2)}px, 0) scale(${scale.toFixed(4)}) rotate(${rotate.toFixed(2)}deg)`,
                           opacity,
                           zIndex,
@@ -5165,6 +5761,8 @@ export default function App() {
                           isolation: 'isolate',
                         }}
                         className={`relative col-start-1 row-start-1 rounded-[26px] overflow-hidden today-suggestion-card border border-white/95 flex flex-col justify-between ${
+                          isNoAvatarMode ? 'h-full min-h-0' : ''
+                        } ${
                           isCenterCard
                             ? 'shadow-[0_14px_36px_rgba(38,38,63,0.16)] pointer-events-auto'
                             : isSideNeighbor
@@ -5172,85 +5770,390 @@ export default function App() {
                             : 'pointer-events-none'
                         }`}
                       >
-                        {/* Close Card Button: 44x44px touch target kept above rest overlay so user can always close */}
-                        <button
-                          type="button"
-                          id={isCenterCard ? 'close-plan-card-btn' : undefined}
-                          tabIndex={isCenterCard ? 0 : -1}
-                          style={{
-                            opacity: closeBtnOpacity,
-                            top: '0px',
-                            right: '6px',
-                            width: '44px',
-                            height: '44px',
-                            zIndex: isCenterCard ? 40 : 20,
-                          }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (isCenterCard) {
-                              setIsPlanCardOpen(false);
-                            }
-                          }}
-                          className={`genki-mobile-control genki-mobile-icon-well absolute rounded-full flex items-center justify-center group active:scale-95 transition-transform focus-visible:outline-2 focus-visible:outline-offset-[-4px] focus-visible:outline-[#5E5BAE] ${
-                            isCenterCard ? 'cursor-pointer pointer-events-auto' : 'pointer-events-none'
-                          }`}
-                          aria-label="Close suggestion card"
-                        >
-                          <span className="w-[26px] h-[26px] rounded-full flex items-center justify-center text-[#6C6C70] group-hover:text-[#1C1C1E] bg-[#F2F2F7] group-hover:bg-[#E5E5EA] transition-colors pointer-events-none">
-                            <X className="w-3.5 h-3.5 stroke-[2.2]" />
-                          </span>
-                        </button>
+                        {/* Close Card Button: hidden in No avatar mode so user cannot collapse into an empty screen */}
+                        {!isNoAvatarMode && (
+                          <button
+                            type="button"
+                            id={isCenterCard ? 'close-plan-card-btn' : undefined}
+                            tabIndex={isCenterCard ? 0 : -1}
+                            style={{
+                              opacity: closeBtnOpacity,
+                              top: '0px',
+                              right: '6px',
+                              width: '44px',
+                              height: '44px',
+                              zIndex: isCenterCard ? 40 : 20,
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (isCenterCard) {
+                                setIsPlanCardOpen(false);
+                              }
+                            }}
+                            className={`genki-mobile-control genki-mobile-icon-well absolute rounded-full flex items-center justify-center group active:scale-95 transition-transform focus-visible:outline-2 focus-visible:outline-offset-[-4px] focus-visible:outline-[#5E5BAE] ${
+                              isCenterCard ? 'cursor-pointer pointer-events-auto' : 'pointer-events-none'
+                            }`}
+                            aria-label="Close suggestion card"
+                          >
+                            <span className="w-[26px] h-[26px] rounded-full flex items-center justify-center text-[#6C6C70] group-hover:text-[#1C1C1E] bg-[#F2F2F7] group-hover:bg-[#E5E5EA] transition-colors pointer-events-none">
+                              <X className="w-3.5 h-3.5 stroke-[2.2]" />
+                            </span>
+                          </button>
+                        )}
 
-                        {/* Top Card Header: Compacted, 20px horizontal padding, 44x44 close hit area kept clear of title & thumbnail */}
-                        <div
-                          inert={isCardPaused ? true : undefined}
-                          style={{ opacity: innerContentOpacity }}
-                          className={`px-[20px] pt-0 w-full shrink-0 ${
-                            isCenterCard && !isCardPaused ? 'pointer-events-auto' : 'pointer-events-none'
-                          }`}
-                        >
-                          <div className="h-[44px] flex items-center pr-[36px]">
-                            <div className="relative h-4 flex-1 select-none">
-                              <span
-                                className={`text-[13px] font-medium tracking-normal text-[#5E5BAE] absolute inset-0 transition-opacity ${
-                                  shouldReduceMotion ? 'duration-75' : 'duration-200'
-                                } ${
-                                  cardState === 'suggested'
-                                    ? 'opacity-100'
-                                    : 'opacity-0 pointer-events-none'
-                                }`}
-                              >
-                                Today’s suggestion
-                              </span>
-                              <span
-                                className={`text-[13px] font-medium tracking-normal text-[#5E5BAE] absolute inset-0 transition-opacity ${
-                                  shouldReduceMotion ? 'duration-75' : 'duration-250 delay-100'
-                                } ${
-                                  cardState !== 'suggested'
-                                    ? 'opacity-100'
-                                    : 'opacity-0 pointer-events-none'
-                                }`}
-                              >
-                                YOUR PLAN
-                              </span>
+                        {isNoAvatarMode ? (
+                          /* =========================================================
+                             NO AVATAR MODE: Enlarged Full-Height Combo Routine Card
+                             1. Combo title (22/28, 650) + total duration & count (13/18) + purpose sentence
+                             2. Scrollable ordered sub-activity list (40px icon + name/hint + duration)
+                             3. Pinned bottom state action bar (Sounds good/Adjust or Done/Adjust/Not today)
+                             ========================================================= */
+                          <>
+                            {/* 1. Card Header */}
+                            <div
+                              inert={isCardPaused ? true : undefined}
+                              style={{ opacity: innerContentOpacity }}
+                              className={`px-[20px] ${
+                                frameSize.height < 700 ? 'pt-[16px] pb-[12px]' : 'pt-[20px] pb-[16px]'
+                              } w-full shrink-0 ${
+                                isCenterCard && !isCardPaused ? 'pointer-events-auto' : 'pointer-events-none'
+                              }`}
+                            >
+                              <div className="mb-1.5 flex items-center justify-between select-none">
+                                <span className="text-[12.5px] leading-[16px] font-medium text-[#5E5BAE]">
+                                  {cardState === 'suggested' ? 'Today’s suggestion' : 'YOUR PLAN'}
+                                </span>
+                                {cardState === 'completed' && (
+                                  <span className="text-[12px] leading-[16px] font-semibold text-[#5E5BAE]">
+                                    Completed
+                                  </span>
+                                )}
+                              </div>
+
+                              <CardContentWipeRow
+                                displayPlan={rowDisplayPlan}
+                                wipeAnim={rowWipeAnim}
+                                shouldReduceMotion={Boolean(shouldReduceMotion)}
+                                isCenterCard={isCenterCard}
+                                cardState={cardState}
+                                variant="no-avatar-hero"
+                                isThumbnailHiddenForDetail={
+                                  isCenterCard &&
+                                  ((detailTransitionPhase === 'opening' && detailTargetRect !== null) ||
+                                    detailTransitionPhase === 'open' ||
+                                    detailTransitionPhase === 'closing')
+                                }
+                                cardContainerRef={planCardRef}
+                                cardSweepGlowRef={cardSweepGlowRef}
+                                cardThumbnailRef={cardThumbnailRef}
+                                didSwipeCarouselRef={didSwipeCarouselRef}
+                                lastCarouselSwipeTimeRef={lastCarouselSwipeTimeRef}
+                                onOpenDetail={openDetailWithTransition}
+                                onWipeComplete={handleCardWipeComplete}
+                              />
                             </div>
-                          </div>
 
-                          {/* Title Row: Full width in suggested state; during/before Adjust wipe holds old snapshot then wipes to new */}
-                          {(() => {
-                            const isPendingOldPreview =
-                              isCenterCard &&
-                              !isChatOpen &&
-                              pendingPlanUpdate?.cardId === cardItem.id;
-                            const rowDisplayPlan = isPendingOldPreview
-                              ? pendingPlanUpdate.oldPlan
-                              : cardPlan;
-                            const rowWipeAnim =
-                              isCenterCard && activeCardWipeAnim?.cardId === cardItem.id
-                                ? activeCardWipeAnim
-                                : null;
+                            {/* 2. Scrollable Sub-Activity List */}
+                            <div
+                              ref={isCenterCard ? cardContentRef : undefined}
+                              inert={isCardPaused ? true : undefined}
+                              style={{ opacity: innerContentOpacity }}
+                              className={`flex-1 min-h-0 w-full flex flex-col ${
+                                isCenterCard && !isCardPaused ? 'pointer-events-auto' : 'pointer-events-none'
+                              }`}
+                            >
+                              <TodayNoAvatarActivityList
+                                activities={rowDisplayPlan.activities ?? []}
+                                isInteractive={isCenterCard && !isCardPaused}
+                                isShortViewport={frameSize.height < 700}
+                                didSwipeCarouselRef={didSwipeCarouselRef}
+                                lastCarouselSwipeTimeRef={lastCarouselSwipeTimeRef}
+                                onOpenDetail={openDetailWithTransition}
+                              />
+                            </div>
 
-                            return (
+                            {/* 3. Pinned Bottom Action Bar */}
+                            <div
+                              inert={isCardPaused ? true : undefined}
+                              style={{ opacity: innerContentOpacity }}
+                              className={`shrink-0 w-full px-[20px] border-t border-black/[0.06] bg-white/95 ${
+                                frameSize.height < 700 ? 'pt-2.5 pb-3' : 'pt-3.5 pb-4'
+                              } ${
+                                isCenterCard && !isCardPaused ? 'pointer-events-auto' : 'pointer-events-none'
+                              }`}
+                            >
+                              {cardState === 'suggested' ? (
+                                <div className="grid grid-cols-2 gap-2.5">
+                                  <button
+                                    type="button"
+                                    data-card-action="sounds-good"
+                                    tabIndex={isCenterCard ? 0 : -1}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (isCenterCard) {
+                                        handleSoundsGood(slotCardIdx);
+                                      }
+                                    }}
+                                    className="genki-mobile-control genki-mobile-primary min-h-[44px] px-3.5 rounded-[15px] bg-[#5E5BAE] hover:bg-[#524FA0] active:bg-[#484591] active:scale-[0.98] text-white text-[13.5px] font-semibold shadow-[0_4px_14px_rgba(94,91,174,0.22)] transition-colors flex items-center justify-center text-center cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
+                                  >
+                                    Sounds good
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-card-action="adjust-initial"
+                                    tabIndex={isCenterCard ? 0 : -1}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (isCenterCard) {
+                                        handleInitialPlanB(slotCardIdx);
+                                      }
+                                    }}
+                                    className="genki-mobile-control genki-mobile-secondary min-h-[44px] w-full px-3.5 rounded-[15px] bg-[#F2F2F7] hover:bg-[#E5E5EA] active:scale-[0.98] text-[#1C1C1E] text-[13.5px] font-semibold transition-colors flex items-center justify-center text-center cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
+                                  >
+                                    Adjust
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex flex-col gap-2.5">
+                                  {/* Row 1: Circular Wave Done Button + Full Untruncated Caption */}
+                                  <div className="flex items-center justify-center gap-3.5">
+                                    {(() => {
+                                      const progressVal =
+                                        cardState === 'completed'
+                                          ? 1
+                                          : Math.max(0, Math.min(1, cardProgress / 100));
+                                      const waterY = 76 * (1 - progressVal);
+                                      const ampCoef = shouldReduceMotion
+                                        ? 0
+                                        : Math.max(0, Math.min(1, progressVal / 0.12, (1 - progressVal) / 0.12));
+                                      const mainAmp = 2 * ampCoef;
+                                      const fgAmp = 1.5 * ampCoef;
+                                      const fgOpacity =
+                                        progressVal >= 1 ? 0 : 0.25 * Math.min(1, (1 - progressVal) / 0.06);
+
+                                      let mainWavePath = '';
+                                      let fgWavePath = '';
+                                      if (progressVal >= 1) {
+                                        mainWavePath = 'M 0 76 L 0 0 L 76 0 L 76 76 Z';
+                                      } else if (progressVal > 0) {
+                                        const mainPts: string[] = [];
+                                        const fgPts: string[] = [];
+                                        for (let x = 0; x <= 76; x += 2) {
+                                          const y1 =
+                                            waterY +
+                                            mainAmp *
+                                              Math.sin(((x / 56) - (waveTimeSec / 1.6)) * 2 * Math.PI);
+                                          mainPts.push(`${x} ${Math.max(0, Math.min(76, y1)).toFixed(2)}`);
+
+                                          const y2 =
+                                            waterY +
+                                            fgAmp *
+                                              Math.sin(((x / 42) + (waveTimeSec / 2.1) + 0.35) * 2 * Math.PI);
+                                          fgPts.push(`${x} ${Math.max(0, Math.min(76, y2)).toFixed(2)}`);
+                                        }
+                                        mainWavePath = `M 0 76 L ${mainPts.join(' L ')} L 76 76 Z`;
+                                        fgWavePath = `M 0 76 L ${fgPts.join(' L ')} L 76 76 Z`;
+                                      }
+
+                                      const clipId = `waveClip-noavatar-${vIdx}`;
+                                      const btnSize = frameSize.height < 700 ? 50 : 58;
+
+                                      return (
+                                        <button
+                                          type="button"
+                                          tabIndex={isCenterCard ? 0 : -1}
+                                          onMouseDown={isCenterCard ? startHold : undefined}
+                                          onMouseUp={isCenterCard ? cancelHold : undefined}
+                                          onMouseLeave={isCenterCard ? cancelHold : undefined}
+                                          onTouchStart={isCenterCard ? startHold : undefined}
+                                          onTouchEnd={isCenterCard ? cancelHold : undefined}
+                                          onTouchCancel={isCenterCard ? cancelHold : undefined}
+                                          onTouchMove={isCenterCard ? handleTouchMove : undefined}
+                                          onContextMenu={(e) => e.preventDefault()}
+                                          onKeyDown={isCenterCard ? handleDoneKeyDown : undefined}
+                                          onKeyUp={isCenterCard ? handleDoneKeyUp : undefined}
+                                          onBlur={isCenterCard ? cancelHold : undefined}
+                                          onClick={isCenterCard ? handleDoneClick : undefined}
+                                          aria-label={
+                                            cardState === 'completed'
+                                              ? 'Plan completed'
+                                              : 'Hold for 3 seconds to complete'
+                                          }
+                                          style={{
+                                            width: `${btnSize}px`,
+                                            height: `${btnSize}px`,
+                                            touchAction: 'none',
+                                            transform:
+                                              isCenterCard && isCompletedPop && !shouldReduceMotion
+                                                ? 'scale(1.04)'
+                                                : 'scale(1)',
+                                            transition: shouldReduceMotion
+                                              ? 'none'
+                                              : 'transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1)',
+                                          }}
+                                          className="genki-mobile-focus relative shrink-0 rounded-full overflow-hidden flex items-center justify-center select-none cursor-pointer bg-[#EFEDF8] border border-[rgba(100,88,177,0.14)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6558B1]"
+                                        >
+                                          <svg
+                                            width={btnSize}
+                                            height={btnSize}
+                                            viewBox="0 0 76 76"
+                                            className="absolute inset-0 w-full h-full pointer-events-none"
+                                            aria-hidden="true"
+                                          >
+                                            <defs>
+                                              <clipPath id={clipId}>
+                                                {mainWavePath ? <path d={mainWavePath} /> : <rect x="0" y="76" width="76" height="0" />}
+                                              </clipPath>
+                                            </defs>
+
+                                            {cardState !== 'completed' && (
+                                              <text
+                                                x="38"
+                                                y="38"
+                                                dominantBaseline="central"
+                                                textAnchor="middle"
+                                                fontSize="17"
+                                                fontWeight="600"
+                                                fill="#6558B1"
+                                              >
+                                                Done
+                                              </text>
+                                            )}
+
+                                            {mainWavePath && <path d={mainWavePath} fill="#6558B1" />}
+                                            {fgWavePath && fgOpacity > 0 && (
+                                              <path d={fgWavePath} fill="#8B7CC8" fillOpacity={fgOpacity} />
+                                            )}
+
+                                            {cardState !== 'completed' && mainWavePath && (
+                                              <g clipPath={`url(#${clipId})`}>
+                                                <text
+                                                  x="38"
+                                                  y="38"
+                                                  dominantBaseline="central"
+                                                  textAnchor="middle"
+                                                  fontSize="17"
+                                                  fontWeight="600"
+                                                  fill="#FFFFFF"
+                                                >
+                                                  Done
+                                                </text>
+                                              </g>
+                                            )}
+                                          </svg>
+
+                                          {cardState === 'completed' && (
+                                            <Check className="relative z-10 w-5 h-5 stroke-[2.75] text-white pointer-events-none" />
+                                          )}
+                                        </button>
+                                      );
+                                    })()}
+
+                                    <div className="min-w-0 text-left">
+                                      <div className="text-[14px] leading-[19px] font-semibold text-[#1C1C1E]">
+                                        {cardState === 'completed' ? 'Completed' : 'Hold to complete'}
+                                      </div>
+                                      <div className="text-[12px] leading-[16px] text-[#7D788D]">
+                                        {cardState === 'completed' ? 'Logged to your weekly plan' : 'Press and hold Done for 3 seconds'}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {/* Row 2: Side-by-Side Adjust + Not today (or Undo completion), >=44px hit height */}
+                                  <div className="grid grid-cols-2 gap-2.5 pt-1 border-t border-black/[0.05]">
+                                    {cardState === 'completed' ? (
+                                      <button
+                                        type="button"
+                                        data-card-action="undo-completion"
+                                        tabIndex={isCenterCard ? 0 : -1}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          if (isCenterCard) {
+                                            undoCardCompleted(slotCardIdx);
+                                          }
+                                        }}
+                                        className="col-span-2 genki-mobile-control genki-mobile-tertiary min-h-[44px] px-4 rounded-[12px] text-[13px] leading-[18px] font-semibold text-[#5E5BAE] hover:text-[#494692] hover:bg-[#5E5BAE]/8 transition-colors whitespace-nowrap underline underline-offset-3 cursor-pointer flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
+                                      >
+                                        Undo completion
+                                      </button>
+                                    ) : (
+                                      <>
+                                        <button
+                                          type="button"
+                                          data-card-action="adjust-accepted"
+                                          tabIndex={isCenterCard ? 0 : -1}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            if (isCenterCard) {
+                                              handleAcceptedPlanB(slotCardIdx);
+                                            }
+                                          }}
+                                          className="genki-mobile-control genki-mobile-secondary min-h-[44px] px-3 rounded-[13px] bg-[#F2F2F7] hover:bg-[#E5E5EA] text-[13px] leading-[18px] font-semibold text-[#5E5BAE] hover:text-[#494692] transition-colors whitespace-nowrap cursor-pointer active:scale-95 flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
+                                        >
+                                          Adjust
+                                        </button>
+                                        <button
+                                          type="button"
+                                          data-card-action="not-today"
+                                          tabIndex={isCenterCard ? 0 : -1}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            if (isCenterCard) {
+                                              handleNotToday(slotCardIdx);
+                                            }
+                                          }}
+                                          className="genki-mobile-control genki-mobile-tertiary min-h-[44px] px-3 rounded-[13px] text-[13px] leading-[18px] font-semibold text-[#6C6C70] hover:text-[#1C1C1E] hover:bg-black/[0.04] transition-colors whitespace-nowrap cursor-pointer active:scale-95 flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
+                                        >
+                                          Not today
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        ) : (
+                          /* =========================================================
+                             3D / STATIC AVATAR MODE: Original Compact Floating Card
+                             ========================================================= */
+                          <>
+                            {/* Top Card Header: Compacted, 20px horizontal padding, 44x44 close hit area kept clear of title & thumbnail */}
+                            <div
+                              inert={isCardPaused ? true : undefined}
+                              style={{ opacity: innerContentOpacity }}
+                              className={`px-[20px] pt-0 w-full shrink-0 ${
+                                isCenterCard && !isCardPaused ? 'pointer-events-auto' : 'pointer-events-none'
+                              }`}
+                            >
+                              <div className="h-[44px] flex items-center pr-[36px]">
+                                <div className="relative h-4 flex-1 select-none">
+                                  <span
+                                    className={`text-[13px] font-medium tracking-normal text-[#5E5BAE] absolute inset-0 transition-opacity ${
+                                      shouldReduceMotion ? 'duration-75' : 'duration-200'
+                                    } ${
+                                      cardState === 'suggested'
+                                        ? 'opacity-100'
+                                        : 'opacity-0 pointer-events-none'
+                                    }`}
+                                  >
+                                    Today’s suggestion
+                                  </span>
+                                  <span
+                                    className={`text-[13px] font-medium tracking-normal text-[#5E5BAE] absolute inset-0 transition-opacity ${
+                                      shouldReduceMotion ? 'duration-75' : 'duration-250 delay-100'
+                                    } ${
+                                      cardState !== 'suggested'
+                                        ? 'opacity-100'
+                                        : 'opacity-0 pointer-events-none'
+                                    }`}
+                                  >
+                                    YOUR PLAN
+                                  </span>
+                                </div>
+                              </div>
+
+                              {/* Title Row: Full width in suggested state; during/before Adjust wipe holds old snapshot then wipes to new */}
                               <CardContentWipeRow
                                 displayPlan={rowDisplayPlan}
                                 wipeAnim={rowWipeAnim}
@@ -5271,305 +6174,305 @@ export default function App() {
                                 onOpenDetail={openDetailWithTransition}
                                 onWipeComplete={handleCardWipeComplete}
                               />
-                            );
-                          })()}
-                        </div>
-
-                        {/* Card Body Content: 20px horizontal padding */}
-                        <div
-                          ref={isCenterCard ? cardContentRef : undefined}
-                          inert={isCardPaused ? true : undefined}
-                          style={{ opacity: innerContentOpacity }}
-                          className={`px-[20px] ${
-                            cardState === 'suggested' ? 'pb-3' : 'pb-1.5'
-                          } w-full flex-1 flex flex-col justify-between ${
-                            isCenterCard && !isCardPaused ? 'pointer-events-auto' : 'pointer-events-none'
-                          }`}
-                        >
-                          {/* 2. SUGGESTED EXTRA: 10px below title -> Two-Column Content Row (minmax(0,1fr) + 80px/72px thumb, 12px gap) -> 18px gap -> 2 Buttons (>=44px) */}
-                          {cardState === 'suggested' ? (
-                            <div style={{ marginTop: '10px' }} className="flex-1 flex flex-col justify-between">
-                              <div
-                                style={{
-                                  display: 'grid',
-                                  gridTemplateColumns:
-                                    frameSize.width <= 375 ? 'minmax(0, 1fr) 72px' : 'minmax(0, 1fr) 80px',
-                                  columnGap: '12px',
-                                  alignItems: 'start',
-                                  minHeight: frameSize.width <= 375 ? '60px' : '64px',
-                                }}
-                                className="w-full"
-                              >
-                                <p
-                                  style={{
-                                    fontSize: '15px',
-                                    lineHeight: '22px',
-                                    display: '-webkit-box',
-                                    WebkitLineClamp: 3,
-                                    WebkitBoxOrient: 'vertical',
-                                    overflow: 'hidden',
-                                  }}
-                                  className="text-[#6C6C70] font-normal break-words m-0"
-                                >
-                                  {cardPlan.subtitle}
-                                </p>
-
-                                <SuggestionMediaThumbnail
-                                  src={cardPlan.thumbnailUrl}
-                                  title={cardPlan.title}
-                                  mediaType={cardPlan.mediaType}
-                                  compact={frameSize.width <= 375}
-                                  isHiddenForTransition={
-                                    isCenterCard &&
-                                    ((detailTransitionPhase === 'opening' && detailTargetRect !== null) ||
-                                      detailTransitionPhase === 'open' ||
-                                      detailTransitionPhase === 'closing')
-                                  }
-                                  isInteractive={isCenterCard}
-                                  buttonRef={isCenterCard ? cardThumbnailRef : undefined}
-                                  didSwipeCarouselRef={didSwipeCarouselRef}
-                                  lastCarouselSwipeTimeRef={lastCarouselSwipeTimeRef}
-                                  onOpenDetail={openDetailWithTransition}
-                                />
-                              </div>
-
-                              <div style={{ marginTop: '18px' }} className="grid grid-cols-2 gap-2.5">
-                                <button
-                                  type="button"
-                                  data-card-action="sounds-good"
-                                  tabIndex={isCenterCard ? 0 : -1}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    if (isCenterCard) {
-                                      handleSoundsGood(slotCardIdx);
-                                    }
-                                  }}
-                                  className="genki-mobile-control genki-mobile-primary min-h-[44px] px-3.5 rounded-[15px] bg-[#5E5BAE] hover:bg-[#524FA0] active:bg-[#484591] active:scale-[0.98] text-white text-[13.5px] font-semibold shadow-[0_4px_14px_rgba(94,91,174,0.22)] transition-colors flex items-center justify-center text-center cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
-                                >
-                                  Sounds good
-                                </button>
-                                <button
-                                  type="button"
-                                  data-card-action="adjust-initial"
-                                  tabIndex={isCenterCard ? 0 : -1}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    if (isCenterCard) {
-                                      handleInitialPlanB(slotCardIdx);
-                                    }
-                                  }}
-                                  className="genki-mobile-control genki-mobile-secondary min-h-[44px] w-full px-3.5 rounded-[15px] bg-[#F2F2F7] hover:bg-[#E5E5EA] active:scale-[0.98] text-[#1C1C1E] text-[13.5px] font-semibold transition-colors flex items-center justify-center text-center cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
-                                >
-                                  Adjust
-                                </button>
-                              </div>
                             </div>
-                          ) : (
-                            /* 3. ACCEPTED / COMPLETED EXTRA: Circular Wave Done Button + Auxiliary Operations */
-                            <div className="flex-1 flex flex-col justify-between gap-1 pt-0.5">
-                              {/* Horizontally Centered Circular Wave Done Button + "Hold to complete" */}
-                              <div className="flex flex-col items-center justify-center">
-                                {(() => {
-                                  const progressVal =
-                                    cardState === 'completed'
-                                      ? 1
-                                      : Math.max(0, Math.min(1, cardProgress / 100));
-                                  const waterY = 76 * (1 - progressVal);
-                                  const ampCoef = shouldReduceMotion
-                                    ? 0
-                                    : Math.max(0, Math.min(1, progressVal / 0.12, (1 - progressVal) / 0.12));
-                                  const mainAmp = 2 * ampCoef;
-                                  const fgAmp = 1.5 * ampCoef;
-                                  const fgOpacity =
-                                    progressVal >= 1 ? 0 : 0.25 * Math.min(1, (1 - progressVal) / 0.06);
 
-                                  let mainWavePath = '';
-                                  let fgWavePath = '';
-                                  if (progressVal >= 1) {
-                                    mainWavePath = 'M 0 76 L 0 0 L 76 0 L 76 76 Z';
-                                  } else if (progressVal > 0) {
-                                    const mainPts: string[] = [];
-                                    const fgPts: string[] = [];
-                                    for (let x = 0; x <= 76; x += 2) {
-                                      const y1 =
-                                        waterY +
-                                        mainAmp *
-                                          Math.sin(((x / 56) - (waveTimeSec / 1.6)) * 2 * Math.PI);
-                                      mainPts.push(`${x} ${Math.max(0, Math.min(76, y1)).toFixed(2)}`);
-
-                                      const y2 =
-                                        waterY +
-                                        fgAmp *
-                                          Math.sin(((x / 42) + (waveTimeSec / 2.1) + 0.35) * 2 * Math.PI);
-                                      fgPts.push(`${x} ${Math.max(0, Math.min(76, y2)).toFixed(2)}`);
-                                    }
-                                    mainWavePath = `M 0 76 L ${mainPts.join(' L ')} L 76 76 Z`;
-                                    fgWavePath = `M 0 76 L ${fgPts.join(' L ')} L 76 76 Z`;
-                                  }
-
-                                  const clipId = `waveClip-${vIdx}`;
-
-                                  return (
-                                    <button
-                                      type="button"
-                                      tabIndex={isCenterCard ? 0 : -1}
-                                      onMouseDown={isCenterCard ? startHold : undefined}
-                                      onMouseUp={isCenterCard ? cancelHold : undefined}
-                                      onMouseLeave={isCenterCard ? cancelHold : undefined}
-                                      onTouchStart={isCenterCard ? startHold : undefined}
-                                      onTouchEnd={isCenterCard ? cancelHold : undefined}
-                                      onTouchCancel={isCenterCard ? cancelHold : undefined}
-                                      onTouchMove={isCenterCard ? handleTouchMove : undefined}
-                                      onContextMenu={(e) => e.preventDefault()}
-                                      onKeyDown={isCenterCard ? handleDoneKeyDown : undefined}
-                                      onKeyUp={isCenterCard ? handleDoneKeyUp : undefined}
-                                      onBlur={isCenterCard ? cancelHold : undefined}
-                                      onClick={isCenterCard ? handleDoneClick : undefined}
-                                      aria-label={
-                                        cardState === 'completed'
-                                          ? 'Plan completed'
-                                          : 'Hold for 3 seconds to complete'
-                                      }
-                                      style={{
-                                        width: '76px',
-                                        height: '76px',
-                                        touchAction: 'none',
-                                        transform:
-                                          isCenterCard && isCompletedPop && !shouldReduceMotion
-                                            ? 'scale(1.04)'
-                                            : 'scale(1)',
-                                        transition: shouldReduceMotion
-                                          ? 'none'
-                                          : 'transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1)',
-                                      }}
-                                      className="genki-mobile-focus relative rounded-full overflow-hidden flex items-center justify-center select-none cursor-pointer bg-[#EFEDF8] border border-[rgba(100,88,177,0.12)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6558B1]"
-                                    >
-                                      <svg
-                                        width="76"
-                                        height="76"
-                                        viewBox="0 0 76 76"
-                                        className="absolute inset-0 w-full h-full pointer-events-none"
-                                        aria-hidden="true"
-                                      >
-                                        <defs>
-                                          <clipPath id={clipId}>
-                                            {mainWavePath ? <path d={mainWavePath} /> : <rect x="0" y="76" width="76" height="0" />}
-                                          </clipPath>
-                                        </defs>
-
-                                        {/* Uncovered "Done" text in #6558B1 */}
-                                        {cardState !== 'completed' && (
-                                          <text
-                                            x="38"
-                                            y="38"
-                                            dominantBaseline="central"
-                                            textAnchor="middle"
-                                            fontSize="16"
-                                            fontWeight="600"
-                                            fill="#6558B1"
-                                          >
-                                            Done
-                                          </text>
-                                        )}
-
-                                        {/* Main solid water body (#6558B1) & translucent foreground wave (#8B7CC8 @ 0.25) */}
-                                        {mainWavePath && (
-                                          <path d={mainWavePath} fill="#6558B1" />
-                                        )}
-                                        {fgWavePath && fgOpacity > 0 && (
-                                          <path d={fgWavePath} fill="#8B7CC8" fillOpacity={fgOpacity} />
-                                        )}
-
-                                        {/* White "Done" text clipped strictly to water body */}
-                                        {cardState !== 'completed' && mainWavePath && (
-                                          <g clipPath={`url(#${clipId})`}>
-                                            <text
-                                              x="38"
-                                              y="38"
-                                              dominantBaseline="central"
-                                              textAnchor="middle"
-                                              fontSize="16"
-                                              fontWeight="600"
-                                              fill="#FFFFFF"
-                                            >
-                                              Done
-                                            </text>
-                                          </g>
-                                        )}
-                                      </svg>
-
-                                      {cardState === 'completed' && (
-                                        <Check className="relative z-10 w-6 h-6 stroke-[2.75] text-white pointer-events-none" />
-                                      )}
-                                    </button>
-                                  );
-                                })()}
-
-                                <span
-                                  style={{ marginTop: '10px', fontSize: '12px', lineHeight: '16px' }}
-                                  className="whitespace-nowrap text-center font-normal"
-                                >
-                                  {cardState === 'completed' ? (
-                                    <span className="text-[#6558B1] font-semibold">Completed</span>
-                                  ) : (
-                                    <span className="text-[#8B849F]">Hold to complete</span>
-                                  )}
-                                </span>
-                              </div>
-
-                              {/* Bottom Section: Side-by-Side "Adjust" and "Not today" (or Undo completion), >=44px hit height */}
-                              <div className="flex items-center justify-center gap-3 pt-0.5 border-t border-black/[0.05]">
-                                {cardState === 'completed' ? (
-                                  <button
-                                    type="button"
-                                    data-card-action="undo-completion"
-                                    tabIndex={isCenterCard ? 0 : -1}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      if (isCenterCard) {
-                                        undoCardCompleted(slotCardIdx);
-                                      }
+                            {/* Card Body Content: 20px horizontal padding */}
+                            <div
+                              ref={isCenterCard ? cardContentRef : undefined}
+                              inert={isCardPaused ? true : undefined}
+                              style={{ opacity: innerContentOpacity }}
+                              className={`px-[20px] ${
+                                cardState === 'suggested' ? 'pb-3' : 'pb-1.5'
+                              } w-full flex-1 flex flex-col justify-between ${
+                                isCenterCard && !isCardPaused ? 'pointer-events-auto' : 'pointer-events-none'
+                              }`}
+                            >
+                              {/* 2. SUGGESTED EXTRA: 10px below title -> Two-Column Content Row (minmax(0,1fr) + 80px/72px thumb, 12px gap) -> 18px gap -> 2 Buttons (>=44px) */}
+                              {cardState === 'suggested' ? (
+                                <div style={{ marginTop: '10px' }} className="flex-1 flex flex-col justify-between">
+                                  <div
+                                    style={{
+                                      display: 'grid',
+                                      gridTemplateColumns:
+                                        frameSize.width <= 375 ? 'minmax(0, 1fr) 72px' : 'minmax(0, 1fr) 80px',
+                                      columnGap: '12px',
+                                      alignItems: 'start',
+                                      minHeight: frameSize.width <= 375 ? '60px' : '64px',
                                     }}
-                                    className="genki-mobile-control genki-mobile-tertiary min-h-[44px] px-6 rounded-[12px] text-[13px] leading-[18px] font-semibold text-[#5E5BAE] hover:text-[#494692] hover:bg-[#5E5BAE]/8 transition-colors whitespace-nowrap underline underline-offset-3 cursor-pointer flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
+                                    className="w-full"
                                   >
-                                    Undo completion
-                                  </button>
-                                ) : (
-                                  <>
+                                    <p
+                                      style={{
+                                        fontSize: '15px',
+                                        lineHeight: '22px',
+                                        display: '-webkit-box',
+                                        WebkitLineClamp: 3,
+                                        WebkitBoxOrient: 'vertical',
+                                        overflow: 'hidden',
+                                      }}
+                                      className="text-[#6C6C70] font-normal break-words m-0"
+                                    >
+                                      {cardPlan.subtitle}
+                                    </p>
+
+                                    <SuggestionMediaThumbnail
+                                      src={cardPlan.thumbnailUrl}
+                                      title={cardPlan.title}
+                                      mediaType={cardPlan.mediaType}
+                                      compact={frameSize.width <= 375}
+                                      isHiddenForTransition={
+                                        isCenterCard &&
+                                        ((detailTransitionPhase === 'opening' && detailTargetRect !== null) ||
+                                          detailTransitionPhase === 'open' ||
+                                          detailTransitionPhase === 'closing')
+                                      }
+                                      isInteractive={isCenterCard}
+                                      buttonRef={isCenterCard ? cardThumbnailRef : undefined}
+                                      didSwipeCarouselRef={didSwipeCarouselRef}
+                                      lastCarouselSwipeTimeRef={lastCarouselSwipeTimeRef}
+                                      onOpenDetail={openDetailWithTransition}
+                                    />
+                                  </div>
+
+                                  <div style={{ marginTop: '18px' }} className="grid grid-cols-2 gap-2.5">
                                     <button
                                       type="button"
-                                      data-card-action="adjust-accepted"
+                                      data-card-action="sounds-good"
                                       tabIndex={isCenterCard ? 0 : -1}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         if (isCenterCard) {
-                                          handleAcceptedPlanB(slotCardIdx);
+                                          handleSoundsGood(slotCardIdx);
                                         }
                                       }}
-                                      className="genki-mobile-control genki-mobile-secondary min-h-[44px] px-5 rounded-[12px] text-[13px] leading-[18px] font-semibold text-[#5E5BAE] hover:text-[#494692] hover:bg-[#5E5BAE]/8 transition-colors whitespace-nowrap cursor-pointer active:scale-95 flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
+                                      className="genki-mobile-control genki-mobile-primary min-h-[44px] px-3.5 rounded-[15px] bg-[#5E5BAE] hover:bg-[#524FA0] active:bg-[#484591] active:scale-[0.98] text-white text-[13.5px] font-semibold shadow-[0_4px_14px_rgba(94,91,174,0.22)] transition-colors flex items-center justify-center text-center cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
+                                    >
+                                      Sounds good
+                                    </button>
+                                    <button
+                                      type="button"
+                                      data-card-action="adjust-initial"
+                                      tabIndex={isCenterCard ? 0 : -1}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (isCenterCard) {
+                                          handleInitialPlanB(slotCardIdx);
+                                        }
+                                      }}
+                                      className="genki-mobile-control genki-mobile-secondary min-h-[44px] w-full px-3.5 rounded-[15px] bg-[#F2F2F7] hover:bg-[#E5E5EA] active:scale-[0.98] text-[#1C1C1E] text-[13.5px] font-semibold transition-colors flex items-center justify-center text-center cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
                                     >
                                       Adjust
                                     </button>
-                                    <button
-                                      type="button"
-                                      data-card-action="not-today"
-                                      tabIndex={isCenterCard ? 0 : -1}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        if (isCenterCard) {
-                                          handleNotToday(slotCardIdx);
+                                  </div>
+                                </div>
+                              ) : (
+                                /* 3. ACCEPTED / COMPLETED EXTRA: Circular Wave Done Button + Auxiliary Operations */
+                                <div className="flex-1 flex flex-col justify-between gap-1 pt-0.5">
+                                  {/* Horizontally Centered Circular Wave Done Button + "Hold to complete" */}
+                                  <div className="flex flex-col items-center justify-center">
+                                    {(() => {
+                                      const progressVal =
+                                        cardState === 'completed'
+                                          ? 1
+                                          : Math.max(0, Math.min(1, cardProgress / 100));
+                                      const waterY = 76 * (1 - progressVal);
+                                      const ampCoef = shouldReduceMotion
+                                        ? 0
+                                        : Math.max(0, Math.min(1, progressVal / 0.12, (1 - progressVal) / 0.12));
+                                      const mainAmp = 2 * ampCoef;
+                                      const fgAmp = 1.5 * ampCoef;
+                                      const fgOpacity =
+                                        progressVal >= 1 ? 0 : 0.25 * Math.min(1, (1 - progressVal) / 0.06);
+
+                                      let mainWavePath = '';
+                                      let fgWavePath = '';
+                                      if (progressVal >= 1) {
+                                        mainWavePath = 'M 0 76 L 0 0 L 76 0 L 76 76 Z';
+                                      } else if (progressVal > 0) {
+                                        const mainPts: string[] = [];
+                                        const fgPts: string[] = [];
+                                        for (let x = 0; x <= 76; x += 2) {
+                                          const y1 =
+                                            waterY +
+                                            mainAmp *
+                                              Math.sin(((x / 56) - (waveTimeSec / 1.6)) * 2 * Math.PI);
+                                          mainPts.push(`${x} ${Math.max(0, Math.min(76, y1)).toFixed(2)}`);
+
+                                          const y2 =
+                                            waterY +
+                                            fgAmp *
+                                              Math.sin(((x / 42) + (waveTimeSec / 2.1) + 0.35) * 2 * Math.PI);
+                                          fgPts.push(`${x} ${Math.max(0, Math.min(76, y2)).toFixed(2)}`);
                                         }
-                                      }}
-                                      className="genki-mobile-control genki-mobile-tertiary min-h-[44px] px-5 rounded-[12px] text-[13px] leading-[18px] font-semibold text-[#6C6C70] hover:text-[#1C1C1E] hover:bg-black/[0.04] transition-colors whitespace-nowrap cursor-pointer active:scale-95 flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
+                                        mainWavePath = `M 0 76 L ${mainPts.join(' L ')} L 76 76 Z`;
+                                        fgWavePath = `M 0 76 L ${fgPts.join(' L ')} L 76 76 Z`;
+                                      }
+
+                                      const clipId = `waveClip-${vIdx}`;
+
+                                      return (
+                                        <button
+                                          type="button"
+                                          tabIndex={isCenterCard ? 0 : -1}
+                                          onMouseDown={isCenterCard ? startHold : undefined}
+                                          onMouseUp={isCenterCard ? cancelHold : undefined}
+                                          onMouseLeave={isCenterCard ? cancelHold : undefined}
+                                          onTouchStart={isCenterCard ? startHold : undefined}
+                                          onTouchEnd={isCenterCard ? cancelHold : undefined}
+                                          onTouchCancel={isCenterCard ? cancelHold : undefined}
+                                          onTouchMove={isCenterCard ? handleTouchMove : undefined}
+                                          onContextMenu={(e) => e.preventDefault()}
+                                          onKeyDown={isCenterCard ? handleDoneKeyDown : undefined}
+                                          onKeyUp={isCenterCard ? handleDoneKeyUp : undefined}
+                                          onBlur={isCenterCard ? cancelHold : undefined}
+                                          onClick={isCenterCard ? handleDoneClick : undefined}
+                                          aria-label={
+                                            cardState === 'completed'
+                                              ? 'Plan completed'
+                                              : 'Hold for 3 seconds to complete'
+                                          }
+                                          style={{
+                                            width: '76px',
+                                            height: '76px',
+                                            touchAction: 'none',
+                                            transform:
+                                              isCenterCard && isCompletedPop && !shouldReduceMotion
+                                                ? 'scale(1.04)'
+                                                : 'scale(1)',
+                                            transition: shouldReduceMotion
+                                              ? 'none'
+                                              : 'transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1)',
+                                          }}
+                                          className="genki-mobile-focus relative rounded-full overflow-hidden flex items-center justify-center select-none cursor-pointer bg-[#EFEDF8] border border-[rgba(100,88,177,0.12)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6558B1]"
+                                        >
+                                          <svg
+                                            width="76"
+                                            height="76"
+                                            viewBox="0 0 76 76"
+                                            className="absolute inset-0 w-full h-full pointer-events-none"
+                                            aria-hidden="true"
+                                          >
+                                            <defs>
+                                              <clipPath id={clipId}>
+                                                {mainWavePath ? <path d={mainWavePath} /> : <rect x="0" y="76" width="76" height="0" />}
+                                              </clipPath>
+                                            </defs>
+
+                                            {/* Uncovered "Done" text in #6558B1 */}
+                                            {cardState !== 'completed' && (
+                                              <text
+                                                x="38"
+                                                y="38"
+                                                dominantBaseline="central"
+                                                textAnchor="middle"
+                                                fontSize="16"
+                                                fontWeight="600"
+                                                fill="#6558B1"
+                                              >
+                                                Done
+                                              </text>
+                                            )}
+
+                                            {/* Main solid water body (#6558B1) & translucent foreground wave (#8B7CC8 @ 0.25) */}
+                                            {mainWavePath && (
+                                              <path d={mainWavePath} fill="#6558B1" />
+                                            )}
+                                            {fgWavePath && fgOpacity > 0 && (
+                                              <path d={fgWavePath} fill="#8B7CC8" fillOpacity={fgOpacity} />
+                                            )}
+
+                                            {/* White "Done" text clipped strictly to water body */}
+                                            {cardState !== 'completed' && mainWavePath && (
+                                              <g clipPath={`url(#${clipId})`}>
+                                                <text
+                                                  x="38"
+                                                  y="38"
+                                                  dominantBaseline="central"
+                                                  textAnchor="middle"
+                                                  fontSize="16"
+                                                  fontWeight="600"
+                                                  fill="#FFFFFF"
+                                                >
+                                                  Done
+                                                </text>
+                                              </g>
+                                            )}
+                                          </svg>
+
+                                          {cardState === 'completed' && (
+                                            <Check className="relative z-10 w-6 h-6 stroke-[2.75] text-white pointer-events-none" />
+                                          )}
+                                        </button>
+                                      );
+                                    })()}
+
+                                    <span
+                                      style={{ marginTop: '10px', fontSize: '12px', lineHeight: '16px' }}
+                                      className="whitespace-nowrap text-center font-normal"
                                     >
-                                      Not today
-                                    </button>
-                                  </>
-                                )}
-                              </div>
+                                      {cardState === 'completed' ? (
+                                        <span className="text-[#6558B1] font-semibold">Completed</span>
+                                      ) : (
+                                        <span className="text-[#8B849F]">Hold to complete</span>
+                                      )}
+                                    </span>
+                                  </div>
+
+                                  {/* Bottom Section: Side-by-Side "Adjust" and "Not today" (or Undo completion), >=44px hit height */}
+                                  <div className="flex items-center justify-center gap-3 pt-0.5 border-t border-black/[0.05]">
+                                    {cardState === 'completed' ? (
+                                      <button
+                                        type="button"
+                                        data-card-action="undo-completion"
+                                        tabIndex={isCenterCard ? 0 : -1}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          if (isCenterCard) {
+                                            undoCardCompleted(slotCardIdx);
+                                          }
+                                        }}
+                                        className="genki-mobile-control genki-mobile-tertiary min-h-[44px] px-6 rounded-[12px] text-[13px] leading-[18px] font-semibold text-[#5E5BAE] hover:text-[#494692] hover:bg-[#5E5BAE]/8 transition-colors whitespace-nowrap underline underline-offset-3 cursor-pointer flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
+                                      >
+                                        Undo completion
+                                      </button>
+                                    ) : (
+                                      <>
+                                        <button
+                                          type="button"
+                                          data-card-action="adjust-accepted"
+                                          tabIndex={isCenterCard ? 0 : -1}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            if (isCenterCard) {
+                                              handleAcceptedPlanB(slotCardIdx);
+                                            }
+                                          }}
+                                          className="genki-mobile-control genki-mobile-secondary min-h-[44px] px-5 rounded-[12px] text-[13px] leading-[18px] font-semibold text-[#5E5BAE] hover:text-[#494692] hover:bg-[#5E5BAE]/8 transition-colors whitespace-nowrap cursor-pointer active:scale-95 flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
+                                        >
+                                          Adjust
+                                        </button>
+                                        <button
+                                          type="button"
+                                          data-card-action="not-today"
+                                          tabIndex={isCenterCard ? 0 : -1}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            if (isCenterCard) {
+                                              handleNotToday(slotCardIdx);
+                                            }
+                                          }}
+                                          className="genki-mobile-control genki-mobile-tertiary min-h-[44px] px-5 rounded-[12px] text-[13px] leading-[18px] font-semibold text-[#6C6C70] hover:text-[#1C1C1E] hover:bg-black/[0.04] transition-colors whitespace-nowrap cursor-pointer active:scale-95 flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
+                                        >
+                                          Not today
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
                             </div>
-                          )}
-                        </div>
+                          </>
+                        )}
 
                         {/* Full-Card Decorative Replacement Overlay: 48px light sweep + 9 scattered 4-pointed SVG sparkles */}
                         {isCenterCard && activeCardWipeAnim?.cardId === cardItem.id && !shouldReduceMotion && (
@@ -5705,6 +6608,7 @@ export default function App() {
                 onOpenPlanNovaChat={openPlanNovaChat}
                 onOverlayChange={setIsPlanOverlayOpen}
                 onPreferencesChange={handlePreferencesChange}
+                avatarMode={avatarMode}
               />
             </React.Suspense>
           )}
@@ -5765,118 +6669,211 @@ export default function App() {
                         ease: [0.32, 0.72, 0, 1],
                       }
                 }
-                className="relative bg-white/95 backdrop-blur-2xl rounded-t-[32px] border-t border-white/90 shadow-[0_-16px_48px_rgba(28,28,45,0.12)] flex flex-col h-[75%] max-h-[580px] z-10 text-[#1C1C1E]"
+                className="relative bg-white/95 backdrop-blur-2xl rounded-t-[32px] border-t border-white/90 shadow-[0_-16px_48px_rgba(28,28,45,0.12)] flex flex-col h-[82%] max-h-[660px] z-10 text-[#1C1C1E]"
               >
-                {/* Sheet Header: Apple HIG Clean Title, No Redundant Pills */}
-                <div 
-                  ref={detailHeaderRef}
-                  className="px-5 pt-4 pb-3 border-b border-black/[0.06] flex items-center justify-between shrink-0"
-                >
-                  <div className="flex-1 min-w-0 pr-3">
-                    <h3 className="genki-mobile-sheet-title text-[19px] sm:text-[20px] font-bold text-[#1C1C1E] tracking-[-0.02em] leading-tight">
-                      {currentPlan.detailTitle}
-                    </h3>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={closeDetailWithTransition}
-                    className="genki-mobile-control genki-mobile-icon-well w-8 h-8 rounded-full flex items-center justify-center text-[#6C6C70] hover:text-[#1C1C1E] bg-[#F2F2F7] hover:bg-[#E5E5EA] active:scale-95 transition-colors cursor-pointer shrink-0"
-                    aria-label="Close"
-                  >
-                    <X className="w-4 h-4 stroke-[2.2]" />
-                  </button>
-                </div>
+                {(() => {
+                  const detailActivities = currentPlan.activities ?? [];
+                  const detailActivityCount = getPlanActivityCount(detailActivities);
+                  const detailTotalDurationLabel = formatTotalDurationLabel(
+                    detailActivities,
+                    currentPlan.durationMinutes
+                  );
+                  const detailComboMeta = formatComboMetaSummary(
+                    detailActivities,
+                    currentPlan.durationMinutes
+                  );
 
-                {/* Sheet Content: Media & Clean Guideline Rows (No Nested Card-in-Card) */}
-                <div
-                  ref={detailScrollBodyRef}
-                  className="flex-1 overflow-y-auto px-5 py-4 space-y-6"
-                >
-                  {/* Media Hero Banner: Clean guide/article cover with matching resource */}
-                  <div
-                    ref={detailMediaHeroRef}
-                    data-detail-media-hero="true"
-                    className="relative w-full h-40 sm:h-44 rounded-[22px] overflow-hidden border border-black/[0.04] shadow-xs shrink-0"
-                  >
-                    <div
-                      className={`w-full h-full relative ${
-                        detailTransitionPhase === 'open' ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
-                      }`}
-                    >
-                      <img
-                        src={currentPlan.thumbnailUrl}
-                        alt={currentPlan.title}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover object-center"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-black/20 to-transparent flex items-end p-4 sm:p-4.5">
-                        <div className="flex items-center justify-between w-full text-white">
-                          <div className="flex-1 min-w-0 pr-3">
-                            <div className="text-[15px] font-semibold leading-[22px] tracking-[-0.01em]">
-                              {currentPlan.audioTitle}
-                            </div>
-                            <div className="text-[13px] sm:text-[13px] text-white/85 mt-0.5 font-normal">
-                              {currentPlan.audioSubtitle}
+                  return (
+                    <>
+                      {/* Sheet Header: Combo Name + Computed Total Duration */}
+                      <div
+                        ref={detailHeaderRef}
+                        className="px-5 pt-4 pb-3 border-b border-black/[0.06] flex items-center justify-between shrink-0"
+                      >
+                        <div className="flex-1 min-w-0 pr-3">
+                          <h3
+                            id="detail-combo-title"
+                            className="genki-mobile-sheet-title text-[19px] sm:text-[20px] font-bold text-[#1C1C1E] tracking-[-0.02em] leading-tight"
+                          >
+                            {currentPlan.detailTitle || currentPlan.title}
+                          </h3>
+                          {detailComboMeta && (
+                            <p
+                              id="detail-combo-meta"
+                              data-detail-total-duration={detailTotalDurationLabel}
+                              className="mt-0.5 text-[13px] leading-[18px] font-medium text-[#6C687A] tabular-nums"
+                            >
+                              {detailComboMeta}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={closeDetailWithTransition}
+                          className="genki-mobile-control genki-mobile-icon-well w-9 h-9 rounded-full flex items-center justify-center text-[#6C6C70] hover:text-[#1C1C1E] bg-[#F2F2F7] hover:bg-[#E5E5EA] active:scale-95 transition-colors cursor-pointer shrink-0"
+                          aria-label="Close"
+                        >
+                          <X className="w-4 h-4 stroke-[2.2]" />
+                        </button>
+                      </div>
+
+                      {/* Sheet Content: Compact Cover + Ordered Sub-Activity List (Primary) + Editorial Notes (Supplementary) */}
+                      <div
+                        ref={detailScrollBodyRef}
+                        className="flex-1 overflow-y-auto px-5 py-4 space-y-5"
+                      >
+                        {/* Media Hero Banner: Compact cover preserving smooth thumbnail transition */}
+                        <div
+                          ref={detailMediaHeroRef}
+                          data-detail-media-hero="true"
+                          className="relative w-full h-32 sm:h-36 rounded-[20px] overflow-hidden border border-black/[0.04] shadow-xs shrink-0"
+                        >
+                          <div
+                            className={`w-full h-full relative ${
+                              detailTransitionPhase === 'open'
+                                ? 'opacity-100 pointer-events-auto'
+                                : 'opacity-0 pointer-events-none'
+                            }`}
+                          >
+                            <img
+                              src={currentPlan.thumbnailUrl}
+                              alt={currentPlan.title}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover object-center"
+                            />
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-black/20 to-transparent flex items-end p-3.5 sm:p-4">
+                              <div className="flex items-center justify-between w-full text-white">
+                                <div className="flex-1 min-w-0 pr-3">
+                                  <div className="text-[14.5px] font-semibold leading-[20px] tracking-[-0.01em] truncate">
+                                    {currentPlan.title}
+                                  </div>
+                                  {detailTotalDurationLabel && (
+                                    <div className="text-[12.5px] text-white/85 mt-0.5 font-normal tabular-nums">
+                                      {detailComboMeta || detailTotalDurationLabel}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
                             </div>
                           </div>
                         </div>
-                      </div>
-                    </div>
-                  </div>
 
-                  {/* Full Description & Clean Practical Guidelines */}
-                  <motion.div
-                    initial={shouldReduceMotion ? { opacity: 1 } : { opacity: 0, y: 8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={
-                      shouldReduceMotion
-                        ? { duration: 0.05 }
-                        : {
-                            delay: 0.16,
-                            duration: 0.26,
-                            ease: "easeOut",
+                        {/* Primary Body: Structured Ordered Sub-Activity List */}
+                        <motion.div
+                          initial={shouldReduceMotion ? { opacity: 1 } : { opacity: 0, y: 8 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={
+                            shouldReduceMotion
+                              ? { duration: 0.05 }
+                              : {
+                                  delay: 0.14,
+                                  duration: 0.24,
+                                  ease: 'easeOut',
+                                }
                           }
-                    }
-                    className="space-y-4 pt-1"
-                  >
-                    <p
-                      id="detail-full-description"
-                      className="genki-mobile-body text-[14px] text-[#3C3C43] leading-[21px]"
-                    >
-                      {currentPlan.fullDescription}
-                    </p>
+                          className="space-y-5"
+                        >
+                          {detailActivityCount > 0 && (
+                            <section aria-labelledby="detail-sequence-heading">
+                              <div className="flex items-baseline justify-between gap-2 mb-2">
+                                <h4
+                                  id="detail-sequence-heading"
+                                  className="text-[14px] font-semibold text-[#1C1C1E] tracking-[-0.01em]"
+                                >
+                                  Activities
+                                </h4>
+                                <span className="text-[12.5px] font-medium text-[#6C687A] tabular-nums">
+                                  {detailTotalDurationLabel} total
+                                </span>
+                              </div>
 
-                    <div className="h-px bg-black/[0.05]" />
+                              <ol
+                                id="detail-activity-list"
+                                className="divide-y divide-black/[0.06] border-t border-b border-black/[0.06]"
+                              >
+                                {detailActivities.map((step, stepIndex) => {
+                                  const stepDurationText = formatStepDuration(step.durationSeconds);
+                                  return (
+                                    <li
+                                      key={step.id}
+                                      data-detail-activity-row={stepIndex}
+                                      data-activity-duration-seconds={step.durationSeconds}
+                                      className="py-3 flex items-start gap-3"
+                                    >
+                                      <span
+                                        aria-hidden="true"
+                                        className="w-6 h-6 rounded-full bg-[#F3F1FA] text-[#5E5BAE] text-[12px] font-semibold tabular-nums flex items-center justify-center shrink-0 mt-0.5"
+                                      >
+                                        {stepIndex + 1}
+                                      </span>
+                                      <div className="flex-1 min-w-0">
+                                        <div className="flex items-baseline justify-between gap-3">
+                                          <span
+                                            data-activity-name="true"
+                                            className="text-[15px] font-semibold text-[#1C1C1E] leading-[21px] tracking-[-0.01em]"
+                                          >
+                                            {step.name}
+                                          </span>
+                                          <span
+                                            data-activity-duration="true"
+                                            className="text-[13.5px] font-semibold text-[#5E5BAE] tabular-nums shrink-0"
+                                          >
+                                            {stepDurationText}
+                                          </span>
+                                        </div>
+                                        <p
+                                          data-activity-instruction="true"
+                                          className="mt-0.5 text-[13.5px] text-[#5E5A69] leading-[19.5px]"
+                                        >
+                                          {step.instruction}
+                                        </p>
+                                      </div>
+                                    </li>
+                                  );
+                                })}
+                              </ol>
+                            </section>
+                          )}
 
-                    <h4 className="genki-mobile-row-title text-[14px] font-semibold text-[#1C1C1E] tracking-tight">
-                      Gentle Guidelines
-                    </h4>
-                    
-                    <div className="space-y-3">
-                      {/* Tip 1 */}
-                      <div className="flex items-start gap-3">
-                        <div className="w-7 h-7 rounded-full bg-[#5E5BAE]/10 flex items-center justify-center shrink-0 mt-0.5">
-                          <Clock className="w-3.5 h-3.5 text-[#5E5BAE] stroke-[2.2]" />
-                        </div>
-                        <p className="genki-mobile-body text-[13.5px] text-[#3C3C43] leading-relaxed flex-1">
-                          {currentPlan.tip1}
-                        </p>
+                          {/* Supplementary Editorial Notes & Guidelines */}
+                          <div className="space-y-3.5 pt-0.5">
+                            <h4 className="genki-mobile-row-title text-[13.5px] font-semibold text-[#6C687A] tracking-tight">
+                              Notes
+                            </h4>
+                            <p
+                              id="detail-full-description"
+                              className="genki-mobile-body text-[13.5px] text-[#4A4754] leading-[20px]"
+                            >
+                              {currentPlan.fullDescription}
+                            </p>
+
+                            <div className="space-y-2.5 pt-1">
+                              {/* Tip 1 */}
+                              <div className="flex items-start gap-3">
+                                <div className="w-6 h-6 rounded-full bg-[#5E5BAE]/10 flex items-center justify-center shrink-0 mt-0.5">
+                                  <Clock className="w-3.5 h-3.5 text-[#5E5BAE] stroke-[2.2]" />
+                                </div>
+                                <p className="genki-mobile-body text-[13px] text-[#5E5A69] leading-[19px] flex-1">
+                                  {currentPlan.tip1}
+                                </p>
+                              </div>
+
+                              {/* Tip 2 */}
+                              <div className="flex items-start gap-3">
+                                <div className="w-6 h-6 rounded-full bg-[#FF7A32]/10 flex items-center justify-center shrink-0 mt-0.5">
+                                  <Sparkles className="w-3.5 h-3.5 text-[#FF7A32] stroke-[2.2]" />
+                                </div>
+                                <p className="genki-mobile-body text-[13px] text-[#5E5A69] leading-[19px] flex-1">
+                                  {currentPlan.tip2}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+                        </motion.div>
                       </div>
-
-                      <div className="h-px bg-black/[0.04]" />
-
-                      {/* Tip 2 */}
-                      <div className="flex items-start gap-3">
-                        <div className="w-7 h-7 rounded-full bg-[#FF7A32]/10 flex items-center justify-center shrink-0 mt-0.5">
-                          <Sparkles className="w-3.5 h-3.5 text-[#FF7A32] stroke-[2.2]" />
-                        </div>
-                        <p className="genki-mobile-body text-[13.5px] text-[#3C3C43] leading-relaxed flex-1">
-                          {currentPlan.tip2}
-                        </p>
-                      </div>
-                    </div>
-                  </motion.div>
-                </div>
+                    </>
+                  );
+                })()}
 
                 {/* Sheet Bottom Safe Area & Action */}
                 <div className="p-5 pb-[calc(24px+env(safe-area-inset-bottom,0px))] border-t border-black/[0.06] bg-white/95 backdrop-blur-md flex flex-col gap-2 shrink-0">
@@ -5956,9 +6953,18 @@ export default function App() {
                 {/* Header: Plan edit action title + compact Nova avatar, or centered "Nova" for Today chat */}
                 {activePlanChat ? (
                   <div className="pt-4 pb-3 px-5 pr-14 border-b border-black/[0.06] flex items-center gap-2.5 shrink-0">
-                    <div className="w-8 h-8 rounded-full overflow-hidden shrink-0 bg-[#F3F0FA] flex items-center justify-center">
-                      <FurryNovaStaticAvatar size={32} isListening={isTyping} className="w-8 h-8" />
-                    </div>
+                    {!isNoAvatarMode && (
+                      <div
+                        id="plan-chat-nova-avatar"
+                        className="w-8 h-8 rounded-full overflow-hidden shrink-0 bg-[#F3F0FA] flex items-center justify-center"
+                      >
+                        {isStaticAvatarMode ? (
+                          <NovaStaticImageAvatar className="w-8 h-8" />
+                        ) : (
+                          <FurryNovaStaticAvatar size={32} isListening={isTyping} className="w-8 h-8" />
+                        )}
+                      </div>
+                    )}
                     <div className="min-w-0">
                       <h3
                         id="nova-chat-header-title"
@@ -5972,7 +6978,26 @@ export default function App() {
                     </div>
                   </div>
                 ) : (
-                  <div className="pt-14 pb-2 px-5 border-b border-black/[0.06] flex items-center justify-center shrink-0">
+                  <div
+                    id="today-chat-header"
+                    className={`relative px-5 border-b border-black/[0.06] flex items-center justify-center shrink-0 ${
+                      isNoAvatarMode ? 'pt-4 pb-3' : 'pt-14 pb-2'
+                    }`}
+                  >
+                    {isStaticAvatarMode && (
+                      <div
+                        id="today-chat-static-nova-avatar"
+                        aria-hidden="true"
+                        style={{
+                          width: `${drawerAvatarSize}px`,
+                          height: `${drawerAvatarSize}px`,
+                          top: `${-drawerAvatarSize * 0.52}px`,
+                        }}
+                        className="absolute left-1/2 -translate-x-1/2 pointer-events-none select-none flex items-center justify-center z-20"
+                      >
+                        <NovaStaticImageAvatar className="w-full h-full" />
+                      </div>
+                    )}
                     <h3 className="genki-mobile-sheet-title text-[17px] font-bold text-[#1C1C1E] tracking-tight text-center">
                       Nova
                     </h3>

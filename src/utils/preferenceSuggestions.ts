@@ -1,5 +1,9 @@
 import type { ActivityCategory } from './weeklyPlanStore';
 import {
+  PlanActivityStep,
+  getPlanTotalMinutes,
+} from './todayComboPlans';
+import {
   BestTimePreference,
   PreferenceItem,
   PreferencePlace,
@@ -31,6 +35,10 @@ export interface SuggestionPlanCandidate {
   mediaType: 'article';
   activityCategory?: ActivityCategory;
   durationMinutes?: number;
+  /** Structured ordered sub-activities; count and total duration are derived from this list */
+  activities?: PlanActivityStep[];
+  /** Keeps the featured starter combo visible in default Today recommendations unless explicitly avoided */
+  featuredDefault?: boolean;
   /** Structured metadata used by preference scoring */
   activityKey?: string;
   place?: PreferencePlace;
@@ -137,7 +145,7 @@ function inferCandidateMeta(candidate: SuggestionPlanCandidate): {
       ? 'home'
       : 'outdoors');
 
-  const duration = candidate.durationMinutes ?? 10;
+  const duration = getPlanTotalMinutes(candidate.activities, candidate.durationMinutes) || 10;
   return { activityKey, place, duration };
 }
 
@@ -146,9 +154,11 @@ function adaptCandidateDurationAndTiming(
   profile: ConfirmedPreferenceProfile
 ): SuggestionPlanCandidate {
   let next = { ...candidate };
+  const hasStructuredActivities = Array.isArray(next.activities) && next.activities.length > 0;
 
-  // 1. Adapt duration smoothly when user specified a concrete session length range
+  // 1. Adapt duration smoothly ONLY for legacy single-duration candidates (structured combos always derive duration from their activity list)
   if (
+    !hasStructuredActivities &&
     profile.sessionLength &&
     profile.sessionLength.mode === 'range' &&
     typeof profile.sessionLength.minMinutes === 'number' &&
@@ -200,10 +210,17 @@ export function scoreCandidateForPreferences(
 
   // Hard penalty for activities the user explicitly asked to see less of
   const lowerTitle = candidate.title.toLowerCase();
+  let isAvoided = false;
   for (const avoided of profile.lessOfActivities) {
     if (activityKey === avoided || lowerTitle.includes(avoided)) {
       score -= 100;
+      isAvoided = true;
     }
+  }
+
+  // Keep the featured quick-start combo prioritized in default Today recommendations unless explicitly avoided
+  if (candidate.featuredDefault && !isAvoided) {
+    score += 40;
   }
 
   // Session length match

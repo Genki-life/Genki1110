@@ -5,7 +5,6 @@ import coverBreath from '../assets/images/discover_breath_1793765860138.jpg';
 import type { DiscoverCatalogId } from './discoverStore';
 
 export type DiscoverMediaType = 'audio' | 'video';
-export type DiscoverCoverAspectRatio = '5/4' | '1/1';
 
 export interface DiscoverPublisher {
   name: string;
@@ -19,11 +18,13 @@ export interface DiscoverItem {
   /** Suggested practice duration (not media playback length) */
   suggestedDuration: string;
   category: 'Walk' | 'Stretch' | 'Breathe' | 'Unwind' | 'Yoga';
-  /** Direct movement/activity label shown under the title */
+  /** Direct movement/activity label shown in the top-left badge */
   activityType: string;
-  /** Fixed cover aspect ratio per item (5:4 default, 1:1 for select items) */
-  coverAspectRatio: DiscoverCoverAspectRatio;
   coverUrl: string;
+  /** Tailwind object-position class tuned to each cover photo's focal subject */
+  coverPositionClass: string;
+  /** Bottom ~40% tonal gradient scrim sampled from the cover's dominant dark hue */
+  coverScrimClass: string;
   /** Objective usage scenario — no unverified personalization claims */
   useCaseNote: string;
   /** Short, plain-English overview */
@@ -47,8 +48,10 @@ export const DISCOVER_ITEMS: DiscoverItem[] = [
     suggestedDuration: '15 min',
     category: 'Walk',
     activityType: 'Walking',
-    coverAspectRatio: '5/4',
     coverUrl: coverTrail,
+    coverPositionClass: 'object-[46%_58%]',
+    coverScrimClass:
+      'bg-[linear-gradient(to_top,rgba(24,38,19,0.94)_0%,rgba(24,38,19,0.68)_48%,rgba(24,38,19,0.22)_78%,rgba(24,38,19,0)_100%)]',
     useCaseNote: 'A gentle way to step outside.',
     overview:
       'A 15-minute walk at an easy pace to get fresh air and take a short break from screens. Move at whatever speed feels steady.',
@@ -66,8 +69,10 @@ export const DISCOVER_ITEMS: DiscoverItem[] = [
     suggestedDuration: '6 min',
     category: 'Stretch',
     activityType: 'Stretching',
-    coverAspectRatio: '1/1',
     coverUrl: coverStretch,
+    coverPositionClass: 'object-[64%_50%]',
+    coverScrimClass:
+      'bg-[linear-gradient(to_top,rgba(46,35,25,0.95)_0%,rgba(46,35,25,0.72)_50%,rgba(46,35,25,0.26)_78%,rgba(46,35,25,0)_100%)]',
     useCaseNote: 'A short break after desk work.',
     overview:
       'A 6-minute stretch for tight shoulders, neck, and upper back after sitting. You can do it standing or seated in everyday clothes.',
@@ -85,8 +90,10 @@ export const DISCOVER_ITEMS: DiscoverItem[] = [
     suggestedDuration: '8 min',
     category: 'Breathe',
     activityType: 'Breathing',
-    coverAspectRatio: '5/4',
     coverUrl: coverBreath,
+    coverPositionClass: 'object-[56%_52%]',
+    coverScrimClass:
+      'bg-[linear-gradient(to_top,rgba(22,39,29,0.93)_0%,rgba(22,39,29,0.64)_48%,rgba(22,39,29,0.2)_78%,rgba(22,39,29,0)_100%)]',
     useCaseNote: 'A quiet moment to slow down.',
     overview:
       'An 8-minute seated breathing practice with a longer exhale. A simple way to pause between parts of your day.',
@@ -104,8 +111,10 @@ export const DISCOVER_ITEMS: DiscoverItem[] = [
     suggestedDuration: '20 min',
     category: 'Unwind',
     activityType: 'Yoga',
-    coverAspectRatio: '5/4',
     coverUrl: coverEvening,
+    coverPositionClass: 'object-[26%_48%]',
+    coverScrimClass:
+      'bg-[linear-gradient(to_top,rgba(31,24,22,0.94)_0%,rgba(31,24,22,0.64)_48%,rgba(31,24,22,0.18)_78%,rgba(31,24,22,0)_100%)]',
     useCaseNote: 'A calmer way to end the day.',
     overview:
       'A 20-minute evening routine focused on lower light, gentle floor poses, and stepping away from screens before turning in.',
@@ -123,8 +132,10 @@ export const DISCOVER_ITEMS: DiscoverItem[] = [
     suggestedDuration: '12 min',
     category: 'Yoga',
     activityType: 'Yoga',
-    coverAspectRatio: '1/1',
     coverUrl: coverStretch,
+    coverPositionClass: 'object-[50%_58%]',
+    coverScrimClass:
+      'bg-[linear-gradient(to_top,rgba(46,35,25,0.95)_0%,rgba(46,35,25,0.72)_50%,rgba(46,35,25,0.26)_78%,rgba(46,35,25,0)_100%)]',
     useCaseNote: 'Loosen up gently without breaking a sweat.',
     overview:
       'A low-intensity floor sequence designed to wake up tight hips, hamstrings, and your lower back at an unhurried rhythm.',
@@ -142,8 +153,10 @@ export const DISCOVER_ITEMS: DiscoverItem[] = [
     suggestedDuration: '10 min',
     category: 'Walk',
     activityType: 'Walking',
-    coverAspectRatio: '5/4',
     coverUrl: coverTrail,
+    coverPositionClass: 'object-[58%_50%]',
+    coverScrimClass:
+      'bg-[linear-gradient(to_top,rgba(24,38,19,0.94)_0%,rgba(24,38,19,0.68)_48%,rgba(24,38,19,0.22)_78%,rgba(24,38,19,0)_100%)]',
     useCaseNote: 'A light midday loop to clear afternoon fog.',
     overview:
       'A brief, easygoing stroll right after lunch to settle digestion and ease into the afternoon with a clearer head.',
