@@ -25,10 +25,6 @@ import {
   Plus
 } from 'lucide-react';
 import { HandwrittenGoalText } from './HandwrittenGoalText';
-import { FurryNovaStaticAvatar } from './Avatar3D/FurryNovaStaticAvatar';
-import { NovaStaticImageAvatar } from './Avatar3D/NovaStaticImageAvatar';
-import { LazyNovaAvatar3D } from './Avatar3D/loadNovaAvatar3D';
-import type { AvatarDisplayMode } from '../utils/avatarDisplayMode';
 import { PreferencesInlineView } from './PreferencesInlineView';
 import {
   ActivityCategory,
@@ -537,137 +533,14 @@ interface MyPlanViewProps {
   onOpenPlanNovaChat?: (request: PlanNovaChatRequest) => void;
   onOverlayChange?: (hasOverlay: boolean) => void;
   onPreferencesChange?: (items: PreferenceItem[]) => void;
-  avatarMode?: AvatarDisplayMode;
 }
-
-const PlanNovaGuideAvatar = React.memo(function PlanNovaGuideAvatar({
-  isActive,
-  isShortViewport = false,
-  avatarMode = '3d',
-}: {
-  isActive: boolean;
-  isShortViewport?: boolean;
-  avatarMode?: AvatarDisplayMode;
-}) {
-  const [shouldMount3D, setShouldMount3D] = useState(false);
-  const [is3DActive, setIs3DActive] = useState(false);
-  const [isReady, setIsReady] = useState(false);
-
-  // Immediately tear down 3D state when leaving 3D mode so WebGL is never active in Static or No-avatar modes.
-  useEffect(() => {
-    if (avatarMode !== '3d') {
-      setShouldMount3D(false);
-      setIs3DActive(false);
-      setIsReady(false);
-    }
-  }, [avatarMode]);
-
-  // Defer 3D WebGL context/shader initialization until AFTER the bottom tab pill spring (~360ms)
-  // finishes settling so Today -> Plan first transition stays completely smooth at 60fps.
-  useEffect(() => {
-    if (avatarMode !== '3d' || !isActive || shouldMount3D) return;
-    let cancelled = false;
-    let idleId: number | null = null;
-    const timerId = window.setTimeout(() => {
-      if (cancelled) return;
-      const mountNow = () => {
-        if (!cancelled) {
-          setShouldMount3D(true);
-          setIs3DActive(true);
-        }
-      };
-      if (typeof window.requestIdleCallback === 'function') {
-        idleId = window.requestIdleCallback(mountNow, { timeout: 300 });
-      } else {
-        mountNow();
-      }
-    }, 460);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timerId);
-      if (idleId !== null && typeof window.cancelIdleCallback === 'function') {
-        window.cancelIdleCallback(idleId);
-      }
-    };
-  }, [avatarMode, isActive, shouldMount3D]);
-
-  // Pause 3D immediately when leaving Plan; on repeat returns, resume WebGL loop after the
-  // tab pill slide settles so repeat Today -> Plan switches also avoid GPU/Compositor contention.
-  useEffect(() => {
-    if (avatarMode !== '3d' || !shouldMount3D) return;
-    if (!isActive) {
-      setIs3DActive(false);
-      return;
-    }
-    const timerId = window.setTimeout(() => {
-      setIs3DActive(true);
-    }, 380);
-    return () => window.clearTimeout(timerId);
-  }, [avatarMode, isActive, shouldMount3D]);
-
-  const handleReady = useCallback(() => {
-    setIsReady(true);
-  }, []);
-
-  if (avatarMode === 'none') {
-    return null;
-  }
-
-  if (avatarMode === 'static') {
-    return (
-      <div
-        id="plan-nova-avatar-slot"
-        data-avatar-mode="static"
-        className={`genki-plan-nova-avatar-slot${isShortViewport ? ' is-short-viewport' : ''}`}
-        aria-hidden="true"
-      >
-        <NovaStaticImageAvatar className="w-full h-full" />
-      </div>
-    );
-  }
-
-  return (
-    <div
-      id="plan-nova-avatar-slot"
-      data-avatar-mode="3d"
-      className={`genki-plan-nova-avatar-slot${isShortViewport ? ' is-short-viewport' : ''}`}
-      aria-hidden="true"
-    >
-      {!isReady && (
-        <FurryNovaStaticAvatar
-          size={isShortViewport ? 80 : 96}
-          className="w-full h-full"
-        />
-      )}
-      {shouldMount3D && (
-        <div
-          className={`absolute inset-0 w-full h-full transition-opacity duration-200 ${
-            isReady ? 'opacity-100' : 'opacity-0 pointer-events-none'
-          }`}
-        >
-          <React.Suspense fallback={null}>
-            <LazyNovaAvatar3D
-              variant="compact"
-              isActiveTab={is3DActive}
-              onReady={handleReady}
-              className="w-full h-full"
-            />
-          </React.Suspense>
-        </div>
-      )}
-    </div>
-  );
-});
 
 
 /* Plan-only visual primitives. Unlayered selectors intentionally outrank Tailwind preflight. */
 const GENKI_PLAN_UI_STYLES = `
 .genki-plan-screen {font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",sans-serif;}
 .genki-plan-commitment-header {display:flex;flex-direction:column;align-items:center;text-align:center;width:100%;background:transparent;padding:0;margin:0 0 24px 0;}
-.genki-plan-nova-avatar-slot {width:96px;height:96px;min-width:96px;min-height:96px;flex:0 0 96px;position:relative;display:flex;align-items:center;justify-content:center;overflow:visible;}
-.genki-plan-nova-avatar-slot.is-short-viewport {width:80px;height:80px;min-width:80px;min-height:80px;flex:0 0 80px;}
-@media (max-height: 699px) {.genki-plan-nova-avatar-slot {width:80px;height:80px;min-width:80px;min-height:80px;flex:0 0 80px;}}
-.genki-plan-header-goal-btn {margin:12px 0 0 0;min-height:44px;min-width:44px;max-width:min(328px,100%);width:100%;padding:2px 4px;border:0;border-radius:14px;background:transparent;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;touch-action:manipulation;transition:opacity 150ms ease;}
+.genki-plan-header-goal-btn {margin:0;min-height:44px;min-width:44px;max-width:min(328px,100%);width:100%;padding:2px 4px;border:0;border-radius:14px;background:transparent;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;touch-action:manipulation;transition:opacity 150ms ease;}
 .genki-plan-header-goal-btn:hover .genki-plan-header-inline-pencil {color:#514879;}
 .genki-plan-header-goal-btn:active {opacity:.72;}
 .genki-plan-header-intent {position:relative;display:block;width:100%;font-family:var(--font-genki-handwriting);font-size:32px;font-weight:600;line-height:40px;color:#514879;overflow-wrap:break-word;white-space:normal;text-align:center;}
@@ -866,7 +739,6 @@ export function MyPlanView({
   onOpenPlanNovaChat,
   onOverlayChange,
   onPreferencesChange,
-  avatarMode = '3d',
 }: MyPlanViewProps) {
   // Real device date state with automatic local midnight & background-resume sync
   const [deviceToday, setDeviceToday] = useState(getDeviceTodayState);
@@ -3956,18 +3828,11 @@ export function MyPlanView({
         }
         className="genki-plan-commitment-header"
       >
-        <PlanNovaGuideAvatar
-          isActive={isActive}
-          isShortViewport={isShortViewport}
-          avatarMode={avatarMode}
-        />
-
         <button
           type="button"
           id="plan-header-detail-btn"
           aria-label="About this goal"
           onClick={handleOpenFocusAdjust}
-          style={avatarMode === 'none' ? { marginTop: 0 } : undefined}
           className="genki-plan-header-goal-btn"
         >
           <HandwrittenGoalText
@@ -5383,15 +5248,6 @@ export function MyPlanView({
                 >
                   <div className="px-6 pt-5 pb-3 border-b border-black/[0.05] flex items-center justify-between shrink-0">
                     <div className="flex items-center gap-2.5">
-                      {avatarMode !== 'none' && (
-                        <div className="w-9 h-9 rounded-full bg-gradient-to-b from-[#E5DDFB] to-[#F3EEFE] border border-white shadow-xs overflow-hidden shrink-0 flex items-center justify-center">
-                          {avatarMode === 'static' ? (
-                            <NovaStaticImageAvatar className="w-full h-full" />
-                          ) : (
-                            <FurryNovaStaticAvatar size={36} className="w-full h-full" />
-                          )}
-                        </div>
-                      )}
                       <div>
                         <h4 className="genki-plan-subheading text-[15px] font-bold text-[#1C1C1E] leading-tight">
                           Talk to Nova

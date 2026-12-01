@@ -1,10 +1,47 @@
+export type ActivityExecutionMode = 'timer' | 'reps';
+
+export type ActivityGuidanceMode =
+  | 'rhythm_orb'
+  | 'pose_loop'
+  | 'beat_pulse'
+  | 'pocket_ambient';
+
+export type PoseLoopVariant =
+  | 'side_reach'
+  | 'neck_tilt'
+  | 'lunge'
+  | 'twist'
+  | 'fold';
+
 export interface PlanActivityStep {
   id: string;
+  /** Canonical movement library ID used to open the individual movement detail sheet */
+  movementId?: string;
   name: string;
-  /** Exact duration in seconds (e.g., 60 => "1:00", 180 => "3:00") */
+  /** Exact duration in seconds for timer steps, or estimated seconds for rep steps (used for routine total time) */
   durationSeconds: number;
-  /** Concise single-sentence coaching cue displayed on the detail row */
+  /** Concise single-sentence coaching cue displayed on the detail row and execution runner */
   instruction: string;
+  /** Execution mode: 'timer' (countdown) or 'reps' (user-confirmed count). Defaults to 'timer'. */
+  mode?: ActivityExecutionMode;
+  /** Target rep count when mode === 'reps' (e.g., 8 => "0 / 8 reps") */
+  targetReps?: number;
+  /** Visual guidance mode in the execution tool. Inferred cleanly if omitted. */
+  guidance?: ActivityGuidanceMode;
+  /** Bilateral pose_loop activities display "Switch sides" at midpoint while continuing the timer */
+  switchSides?: boolean;
+  /** Pose line-art illustration variant when guidance === 'pose_loop' */
+  poseVariant?: PoseLoopVariant;
+  /** Breathing cadence in seconds for rhythm_orb */
+  breathCycleSeconds?: { inhale: number; exhale: number };
+  /** Visual tempo interval in seconds for beat_pulse (never auto-counts reps) */
+  beatIntervalSeconds?: number;
+}
+
+export function resolveStepMovementId(step: Pick<PlanActivityStep, 'id' | 'movementId'>): string {
+  const candidate = step.movementId?.trim();
+  if (candidate) return candidate;
+  return step.id;
 }
 
 export function getPlanActivityCount(activities?: readonly PlanActivityStep[]): number {
@@ -43,6 +80,28 @@ export function formatStepDuration(durationSeconds: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
+export function resolveStepExecutionMode(step: PlanActivityStep): ActivityExecutionMode {
+  if (step.mode === 'reps' && typeof step.targetReps === 'number' && step.targetReps > 0) {
+    return 'reps';
+  }
+  return 'timer';
+}
+
+export function resolveStepTargetReps(step: PlanActivityStep): number {
+  if (typeof step.targetReps === 'number' && Number.isFinite(step.targetReps) && step.targetReps > 0) {
+    return Math.round(step.targetReps);
+  }
+  return 8;
+}
+
+export function formatStepTargetLabel(step: PlanActivityStep): string {
+  if (resolveStepExecutionMode(step) === 'reps') {
+    const reps = resolveStepTargetReps(step);
+    return reps === 1 ? '1 rep' : `${reps} reps`;
+  }
+  return formatStepDuration(step.durationSeconds);
+}
+
 export function formatTotalDurationLabel(
   activities?: readonly PlanActivityStep[],
   fallbackMinutes?: number
@@ -71,35 +130,57 @@ export type ActivityStepIconKind =
   | 'breath';
 
 export function inferActivityStepIconKind(step: Pick<PlanActivityStep, 'id' | 'name' | 'instruction'>): ActivityStepIconKind {
+  const nameOnly = step.name.toLowerCase();
   const nameAndCue = `${step.name} ${step.instruction}`.toLowerCase();
   const fullText = `${nameAndCue} ${step.id}`.toLowerCase();
 
   const matchText = (text: string): ActivityStepIconKind | null => {
-    if (/\b(shoulder|shoulders|neck|roll|rolls|upper\s*back|chest|wrist|arm|posture)\b|肩|颈/.test(text)) {
-      return 'shoulders';
+    if (/\b(breath|breathing|ribcage\s*breath|inhale|exhale|eyes-off-screen)\b|呼吸|深呼气/.test(text)) {
+      return 'breath';
     }
     if (/\b(cycle|cycling|spin|spinning|bike|biking|pedal|cadence)\b|骑|车/.test(text)) {
       return 'cycle';
     }
-    if (/\b(walk|walking|stroll|step|steps|pace|march|jog|run|stride)\b|走|步/.test(text)) {
+    if (/\b(walk|walking|stroll|pace|march|jog|run|stride)\b|散步|步行/.test(text)) {
       return 'walk';
     }
-    if (/\b(cat-cow|yoga|lunge|spine|child|pose|hip\s*opener|sun\s*salutation)\b|瑜/.test(text)) {
-      return 'yoga';
-    }
-    if (/\b(stretch|stretching|calf|quad|hamstring|ankle|knee|mobility|side\s*bend)\b|拉伸/.test(text)) {
-      return 'stretch';
-    }
-    if (/\b(squat|plank|core|push-up|strength|glute|bridge|press)\b|力量/.test(text)) {
+    if (/\b(sit-to-stand|calf\s*raises|squat|plank|core|push-up|strength|glute|bridge|press)\b|起身|踮脚|力量/.test(text)) {
       return 'strength';
     }
-    if (/\b(breath|breathing|inhale|exhale|cool\s*down|calm|rest|relax)\b|呼|吸|放松/.test(text)) {
-      return 'breath';
+    if (/\b(shoulder|shoulders|neck|roll|rolls|upper-back|upper\s*back|chest|wrist|finger|posture)\b|肩|颈|手腕/.test(text)) {
+      return 'shoulders';
+    }
+    if (/\b(cat-cow|yoga|lunge|spine|child|pose|hip\s*opener|thread\s+the\s+needle|sun\s*salutation)\b|瑜|婴儿式|穿针/.test(text)) {
+      return 'yoga';
+    }
+    if (/\b(stretch|stretching|calf|quad|hamstring|ankle|knee|hip\s*circles|butterfly|figure-four|side\s*reach|mobility|fold)\b|拉伸|脚踝/.test(text)) {
+      return 'stretch';
     }
     return null;
   };
 
-  return matchText(nameAndCue) ?? matchText(fullText) ?? 'stretch';
+  return matchText(nameOnly) ?? matchText(nameAndCue) ?? matchText(fullText) ?? 'stretch';
+}
+
+export function resolveStepGuidanceMode(step: PlanActivityStep): ActivityGuidanceMode {
+  if (step.guidance) return step.guidance;
+  const execMode = resolveStepExecutionMode(step);
+  if (execMode === 'reps') return 'beat_pulse';
+  const kind = inferActivityStepIconKind(step);
+  if (kind === 'breath') return 'rhythm_orb';
+  if (kind === 'walk' || kind === 'cycle') return 'pocket_ambient';
+  if (kind === 'strength') return 'beat_pulse';
+  return 'pose_loop';
+}
+
+export function inferPoseLoopVariant(step: PlanActivityStep): PoseLoopVariant {
+  if (step.poseVariant) return step.poseVariant;
+  const text = `${step.name} ${step.instruction}`.toLowerCase();
+  if (/\b(neck|shoulder\s*drop|chin)\b/.test(text)) return 'neck_tilt';
+  if (/\b(twist|thread\s+the\s+needle|rotate|spine)\b/.test(text)) return 'twist';
+  if (/\b(lunge|calf|figure-four|hip)\b/.test(text)) return 'lunge';
+  if (/\b(fold|butterfly|hamstring|split|child)\b/.test(text)) return 'fold';
+  return 'side_reach';
 }
 
 export function formatComboMetaSummary(

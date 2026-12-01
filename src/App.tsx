@@ -16,20 +16,9 @@ import {
   Heart,
   Maximize2,
   FileText,
-  Plus,
-  SlidersHorizontal
+  Plus
 } from 'lucide-react';
 import { SharedBottomNav, type PrimaryTabId } from './components/SharedBottomNav';
-
-import { FurryNovaStaticAvatar } from './components/Avatar3D/FurryNovaStaticAvatar';
-import { NovaStaticImageAvatar } from './components/Avatar3D/NovaStaticImageAvatar';
-import { LazyNovaAvatar3D, loadNovaAvatar3D } from './components/Avatar3D/loadNovaAvatar3D';
-import {
-  type AvatarDisplayMode,
-  AVATAR_DISPLAY_MODE_OPTIONS,
-  loadAvatarDisplayMode,
-  saveAvatarDisplayMode,
-} from './utils/avatarDisplayMode';
 import {
   ActivityCategory,
   ActivityUpdatePatch,
@@ -85,11 +74,22 @@ import {
   formatComboMetaSummary,
   formatDurationFirstComboMeta,
   formatStepDuration,
+  formatStepTargetLabel,
   formatTotalDurationLabel,
   getPlanActivityCount,
   getPlanTotalMinutes,
 } from './utils/todayComboPlans';
 import { TodayNoAvatarActivityList } from './components/TodayNoAvatarActivityList';
+import { MovementDetailSheet } from './components/MovementDetailSheet';
+import {
+  type MovementDetailEntry,
+  getMovementDetailForStep,
+} from './utils/movementLibrary';
+import { ExerciseSessionRunner } from './components/ExerciseSessionRunner';
+import {
+  type PracticeSessionRecord,
+  upsertPracticeSession,
+} from './utils/practiceSessionStore';
 import type {
   PlanNovaChatRequest,
   PlanNovaChatTextEvent,
@@ -173,40 +173,52 @@ interface PlanItem {
 const LUNCH_BREAK_RESET_PLAN: PlanItem = {
   id: 'lunch-break-reset',
   title: 'Lunch break reset',
-  bubblePrompt: 'How about a 5-min lunch break reset?',
-  subtitle: 'A quick 3-step sequence after lunch to loosen tight shoulders, walk lightly, and stretch your calves.',
+  bubblePrompt: 'How about a 2-min lunch break reset?',
+  subtitle: 'A calm 3-step sequence mixing guided breathing, shoulder rolls, and an easy walk.',
   fullDescription:
-    'A brief midday reset combining gentle shoulder mobility, a light three-minute walk, and an easy calf stretch to clear screen fatigue without breaking a sweat.',
+    'A short midday reset combining 30 seconds of calm guided breathing, 8 relaxed shoulder rolls at your own pace, and a 1-minute easy stroll to clear screen fatigue.',
   detailTitle: 'Lunch break reset',
   audioTitle: 'Lunch break reset',
-  audioSubtitle: '3 activities · 5 min',
+  audioSubtitle: '3 activities · 2 min',
   tip1: 'Best window: right after lunch or between meetings to reset posture and afternoon focus.',
-  tip2: 'Keep every step unhurried—there is no pace target, just smooth, comfortable movement.',
+  tip2: 'Move smoothly from breathing into shoulder circles and a relaxed walk with zero pace pressure.',
   thumbnailUrl: mindfulWalkThumbUrl,
   mediaType: 'article',
   activityCategory: 'walk',
-  durationMinutes: 5,
+  durationMinutes: 2,
   featuredDefault: true,
   activityKey: 'walking',
   place: 'outdoors',
   activities: [
     {
+      id: 'lbr-guided-breathing',
+      movementId: 'lbr-guided-breathing',
+      name: 'Guided breathing',
+      durationSeconds: 30,
+      mode: 'timer',
+      guidance: 'rhythm_orb',
+      breathCycleSeconds: { inhale: 4, exhale: 6 },
+      instruction: 'Inhale softly through your nose, then let each exhale slow down.',
+    },
+    {
       id: 'lbr-shoulder-rolls',
+      movementId: 'lbr-shoulder-rolls',
       name: 'Shoulder rolls',
-      durationSeconds: 60,
-      instruction: '放松肩膀，轻轻画圈。',
+      durationSeconds: 30,
+      mode: 'reps',
+      targetReps: 8,
+      guidance: 'beat_pulse',
+      beatIntervalSeconds: 2.6,
+      instruction: 'Make small, relaxed circles forward and back at a comfortable pace.',
     },
     {
       id: 'lbr-easy-walk',
+      movementId: 'lbr-easy-walk',
       name: 'Easy walk',
-      durationSeconds: 180,
-      instruction: '在室内或附近轻松走一段。',
-    },
-    {
-      id: 'lbr-calf-stretch',
-      name: 'Calf stretch',
       durationSeconds: 60,
-      instruction: '轻柔拉伸，两侧各 30 秒。',
+      mode: 'timer',
+      guidance: 'pocket_ambient',
+      instruction: 'Stroll at an easy, unhurried pace around the room or nearby hallway.',
     },
   ],
 };
@@ -293,80 +305,235 @@ const STRETCH_PLAN: PlanItem = {
 
 const MOBILITY_PLAN: PlanItem = {
   id: 'mobility',
-  title: 'Shoulder & neck unwind',
-  bubblePrompt: 'How about an 8-min shoulder & neck unwind?',
-  subtitle: 'Unwind upper-body tension after screen time with slow, guided movements and calm pacing.',
+  title: 'Desk break reset',
+  bubblePrompt: 'How about a 10-min desk break reset?',
+  subtitle: 'Light desk-side movements to ease screen stiffness from neck to ankles—no gear needed.',
   fullDescription:
-    'Unwind upper-body tension after screen time with slow, guided movements. Designed for mid-afternoon desk breaks to drop elevated shoulders, gently lengthen neck muscles, and pair smooth motion with relaxed exhales.',
-  detailTitle: 'Shoulder & neck unwind',
-  audioTitle: 'Unhurried Posture Reset',
-  audioSubtitle: 'Shoulder & neck guide · 8 min',
+    'A practical 10-minute desk-side movement sequence built for mid-work breaks: release neck and wrist tension, open a rounded upper back, wake up your legs beside your chair, and rest your eyes.',
+  detailTitle: 'Desk break reset',
+  audioTitle: 'Desk Break Mobility Guide',
+  audioSubtitle: '9 activities · 10 min',
   tip1: 'Great for mid-afternoon when your shoulders start creeping up toward your ears.',
-  tip2: 'Move only within a comfortable range—let gravity and slow exhales do the work.',
+  tip2: 'Every move works right next to your desk—stay comfortable and unhurried.',
   thumbnailUrl: shoulderNeckPoseSvgUrl,
   mediaType: 'article',
   activityCategory: 'stretch',
-  durationMinutes: 8,
+  durationMinutes: 10,
+  featuredDefault: true,
   activityKey: 'stretching',
   place: 'home',
   activities: [
     {
-      id: 'mob-shoulder-shrugs',
+      id: 'desk-neck-tilts',
+      movementId: 'desk-neck-tilts',
+      name: 'Neck side tilts',
+      durationSeconds: 45,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      switchSides: true,
+      poseVariant: 'neck_tilt',
+      instruction: 'Drop one ear gently toward your shoulder to soften screen stiffness.',
+    },
+    {
+      id: 'desk-shoulder-drops',
+      movementId: 'desk-shoulder-drops',
       name: 'Slow shoulder drops',
-      durationSeconds: 120,
-      instruction: 'Inhale shoulders up gently, then exhale and let them melt down.',
+      durationSeconds: 45,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      poseVariant: 'neck_tilt',
+      instruction: 'Inhale your shoulders up lightly, then exhale and let them melt down.',
     },
     {
-      id: 'mob-thoracic-twist',
-      name: 'Seated upper-back twist',
-      durationSeconds: 240,
-      instruction: 'Rotate gently toward each side while keeping your breath steady.',
+      id: 'desk-wrist-circles',
+      movementId: 'desk-wrist-circles',
+      name: 'Wrist & finger circles',
+      durationSeconds: 60,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      poseVariant: 'side_reach',
+      instruction: 'Roll both wrists slowly and spread your fingers wide to ease keyboard tightness.',
     },
     {
-      id: 'mob-wrist-neck',
-      name: 'Wrist circles & chin tucks',
-      durationSeconds: 120,
-      instruction: 'Ease keyboard tension in your forearms and lengthen the back of your neck.',
+      id: 'desk-chest-opener',
+      movementId: 'desk-chest-opener',
+      name: 'Seated chest opener',
+      durationSeconds: 60,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      poseVariant: 'side_reach',
+      instruction: 'Clasp your hands softly behind your back and breathe into the front of your chest.',
+    },
+    {
+      id: 'desk-seated-twist',
+      movementId: 'desk-seated-twist',
+      name: 'Upper-back seated twist',
+      durationSeconds: 75,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      switchSides: true,
+      poseVariant: 'twist',
+      instruction:
+        'Sit tall with both feet planted flat, rest one hand across your opposite knee, and rotate your upper back smoothly from side to side with slow, unhurried breaths.',
+    },
+    {
+      id: 'desk-sit-to-stand',
+      movementId: 'desk-sit-to-stand',
+      name: 'Chair sit-to-stand',
+      durationSeconds: 75,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      poseVariant: 'lunge',
+      instruction: 'Stand up smoothly from your chair and lower back down with easy control.',
+    },
+    {
+      id: 'desk-calf-raises',
+      movementId: 'desk-calf-raises',
+      name: 'Desk calf raises',
+      durationSeconds: 60,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      poseVariant: 'lunge',
+      instruction: 'Rest fingertips lightly on your desk and rise onto your toes, then lower slowly.',
+    },
+    {
+      id: 'desk-hip-circles',
+      movementId: 'desk-hip-circles',
+      name: 'Standing hip circles',
+      durationSeconds: 90,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      poseVariant: 'twist',
+      instruction: 'Place hands on your hips and draw slow, relaxed circles to loosen tight hip flexors.',
+    },
+    {
+      id: 'desk-eye-breath',
+      movementId: 'desk-eye-breath',
+      name: 'Eyes-off-screen breathing',
+      durationSeconds: 90,
+      mode: 'timer',
+      guidance: 'rhythm_orb',
+      breathCycleSeconds: { inhale: 4, exhale: 6 },
+      instruction: 'Look out toward a distant point and take a few slow, steady exhales before returning.',
     },
   ],
 };
 
 const YOGA_FLOW_PLAN: PlanItem = {
   id: 'yoga',
-  title: 'Gentle home flow',
-  bubblePrompt: 'How about a 10-min gentle home flow?',
-  subtitle: 'Easy mat-optional moves at home to soften stiff hips, open your spine, and calm your pace.',
+  title: 'Gentle home stretch',
+  bubblePrompt: 'How about a 14-min gentle home stretch?',
+  subtitle: 'Calm at-home stretching from spine to hips to unwind stiffness and settle your pace.',
   fullDescription:
-    'An unhurried 10-minute home yoga sequence focused on smooth breathing, spine mobility, and gentle leg lengthening without rushing transitions.',
-  detailTitle: 'Gentle home flow',
-  audioTitle: 'Easy Home Yoga Flow',
-  audioSubtitle: 'Guided yoga · 10 min',
+    'An unhurried 14-minute home stretching routine focused on smooth breathing, spine mobility, gentle hip openers, and full-body unwinding in a small open space.',
+  detailTitle: 'Gentle home stretch',
+  audioTitle: 'Gentle Home Stretch Flow',
+  audioSubtitle: '9 activities · 14 min',
   tip1: 'Works well in a small open space at home with no extra gear required.',
-  tip2: 'Keep every pose comfortable—prioritize steady exhales over depth.',
+  tip2: 'Keep every stretch comfortable—prioritize steady exhales over depth.',
   thumbnailUrl: stretchPoseSvgUrl,
   mediaType: 'article',
   activityCategory: 'stretch',
-  durationMinutes: 10,
+  durationMinutes: 14,
+  featuredDefault: true,
   activityKey: 'yoga',
   place: 'home',
   activities: [
     {
-      id: 'yoga-cat-cow',
+      id: 'home-ribcage-breath',
+      movementId: 'home-ribcage-breath',
+      name: 'Standing ribcage breath',
+      durationSeconds: 60,
+      mode: 'timer',
+      guidance: 'rhythm_orb',
+      breathCycleSeconds: { inhale: 4, exhale: 6 },
+      instruction: 'Rest both hands lightly on your lower ribs and take slow, grounding breaths.',
+    },
+    {
+      id: 'home-cat-cow',
+      movementId: 'home-cat-cow',
       name: 'Cat-cow spine wave',
-      durationSeconds: 120,
-      instruction: 'Slowly arch and round your spine in sync with calm breaths.',
+      durationSeconds: 90,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      poseVariant: 'fold',
+      instruction: 'Gently arch and round your back in sync with your breath to warm up your spine.',
     },
     {
-      id: 'yoga-hip-opener',
+      id: 'home-thread-needle',
+      movementId: 'home-thread-needle',
+      name: 'Thread the needle',
+      durationSeconds: 90,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      switchSides: true,
+      poseVariant: 'twist',
+      instruction: 'Slide one arm softly underneath your chest to release upper-back tightness, 45 seconds per side.',
+    },
+    {
+      id: 'home-low-lunge',
+      movementId: 'home-low-lunge',
       name: 'Low lunge hip opener',
-      durationSeconds: 300,
-      instruction: 'Hold comfortably on each side to soften tight hips from sitting.',
+      durationSeconds: 120,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      switchSides: true,
+      poseVariant: 'lunge',
+      instruction:
+        'Step one foot forward into a comfortable low lunge and let your hips soften forward, holding steadily on each side to unwind stiffness from sitting.',
     },
     {
-      id: 'yoga-side-stretch',
+      id: 'home-half-split',
+      movementId: 'home-half-split',
+      name: 'Half-split hamstring stretch',
+      durationSeconds: 90,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      switchSides: true,
+      poseVariant: 'fold',
+      instruction: 'Straighten your front leg softly with toes lifted to lengthen the back of your thigh.',
+    },
+    {
+      id: 'home-butterfly-fold',
+      movementId: 'home-butterfly-fold',
+      name: 'Seated butterfly fold',
+      durationSeconds: 90,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      poseVariant: 'fold',
+      instruction: 'Bring the soles of your feet together and lean slightly forward with relaxed shoulders.',
+    },
+    {
+      id: 'home-side-stretch',
+      movementId: 'home-side-stretch',
       name: 'Seated side stretch',
-      durationSeconds: 180,
-      instruction: 'Reach lightly overhead and switch sides halfway through.',
+      durationSeconds: 90,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      switchSides: true,
+      poseVariant: 'side_reach',
+      instruction: 'Reach one arm gently overhead and tilt sideways, switching sides halfway through.',
+    },
+    {
+      id: 'home-figure-four',
+      movementId: 'home-figure-four',
+      name: 'Supine figure-four stretch',
+      durationSeconds: 120,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      switchSides: true,
+      poseVariant: 'lunge',
+      instruction: 'Lie back, cross one ankle over the opposite thigh, and hug in softly for 1 minute each side.',
+    },
+    {
+      id: 'home-childs-pose',
+      movementId: 'home-childs-pose',
+      name: 'Child’s pose unwind',
+      durationSeconds: 90,
+      mode: 'timer',
+      guidance: 'rhythm_orb',
+      breathCycleSeconds: { inhale: 4, exhale: 6 },
+      instruction: 'Sink your hips back toward your heels, rest your forehead down, and breathe slowly to close.',
     },
   ],
 };
@@ -527,11 +694,11 @@ const BREATH_RESET_PLAN: PlanItem = {
 
 const MOVEMENT_SUGGESTION_POOL: PlanItem[] = [
   LUNCH_BREAK_RESET_PLAN,
+  MOBILITY_PLAN,
   YOGA_FLOW_PLAN,
   CYCLING_PLAN,
   DEFAULT_WALK_PLAN,
   STRETCH_PLAN,
-  MOBILITY_PLAN,
   STRENGTH_HOME_PLAN,
   GYM_STRENGTH_PLAN,
   BREATH_RESET_PLAN,
@@ -1235,28 +1402,20 @@ function CardContentWipeRow({
 
     const content = isHeroVariant ? (
       <>
-        <div className="flex items-start justify-between gap-2">
-          <h2
-            style={{
-              fontSize: '22px',
-              lineHeight: '28px',
-              fontWeight: 650,
-              display: '-webkit-box',
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: 'vertical',
-              overflow: 'hidden',
-            }}
-            className={`tracking-[-0.022em] text-[#1C1C1E] ${
-              interactive ? 'group-hover:text-[#5E5BAE] transition-colors' : ''
-            }`}
-          >
-            {plan.title}
-          </h2>
-          <ChevronRight
-            aria-hidden="true"
-            className="w-[18px] h-[18px] mt-[5px] shrink-0 text-[#9B95AC] group-hover:text-[#5E5BAE] transition-colors stroke-[2.2]"
-          />
-        </div>
+        <h2
+          style={{
+            fontSize: '22px',
+            lineHeight: '28px',
+            fontWeight: 650,
+            display: '-webkit-box',
+            WebkitLineClamp: 2,
+            WebkitBoxOrient: 'vertical',
+            overflow: 'hidden',
+          }}
+          className="tracking-[-0.022em] text-[#1C1C1E]"
+        >
+          {plan.title}
+        </h2>
         {comboMeta && (
           <p
             data-card-combo-meta="true"
@@ -1268,13 +1427,7 @@ function CardContentWipeRow({
         {plan.subtitle && (
           <p
             data-card-combo-purpose="true"
-            style={{
-              display: '-webkit-box',
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: 'vertical',
-              overflow: 'hidden',
-            }}
-            className="mt-1.5 text-[13.5px] leading-[19px] font-normal text-[#5E5A69] m-0"
+            className="mt-1.5 text-[13px] leading-[18px] font-normal text-[#5E5A69] break-words m-0"
           >
             {plan.subtitle}
           </p>
@@ -1306,7 +1459,7 @@ function CardContentWipeRow({
       </>
     );
 
-    if (!interactive) {
+    if (!interactive || isHeroVariant) {
       return <div className="flex-1 min-w-0">{content}</div>;
     }
 
@@ -1635,10 +1788,13 @@ export default function App() {
       MOVEMENT_SUGGESTION_POOL,
       3
     );
+    const otherPreferredPlans = preferredPlans.filter(
+      (p) => p.id !== LUNCH_BREAK_RESET_PLAN.id
+    );
     const baseCards: { id: string; plan: PlanItem }[] = [
-      { id: 'card-0', plan: preferredPlans[0] ?? LUNCH_BREAK_RESET_PLAN },
-      { id: 'card-1', plan: preferredPlans[1] ?? YOGA_FLOW_PLAN },
-      { id: 'card-2', plan: preferredPlans[2] ?? CYCLING_PLAN },
+      { id: 'card-0', plan: LUNCH_BREAK_RESET_PLAN },
+      { id: 'card-1', plan: otherPreferredPlans[0] ?? YOGA_FLOW_PLAN },
+      { id: 'card-2', plan: otherPreferredPlans[1] ?? MOBILITY_PLAN },
     ];
     return baseCards.map(({ id, plan }) => {
       const taskInstanceId = `today-task::${todayKey}::${id}`;
@@ -1797,6 +1953,188 @@ export default function App() {
       return store;
     });
   }, [setPlanState, updatePlanStore]);
+
+  // Full-screen Guided Practice Runner state & non-blocking Today notice ("Practice saved")
+  const [activeRunnerCardIdx, setActiveRunnerCardIdx] = useState<number | null>(null);
+  const [todayNoticeMessage, setTodayNoticeMessage] = useState<string | null>(null);
+  const todayNoticeTimerRef = useRef<number | null>(null);
+
+  const showTodayNotice = useCallback((message: string) => {
+    setTodayNoticeMessage(message);
+    if (todayNoticeTimerRef.current !== null) {
+      window.clearTimeout(todayNoticeTimerRef.current);
+    }
+    todayNoticeTimerRef.current = window.setTimeout(() => {
+      setTodayNoticeMessage(null);
+      todayNoticeTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (todayNoticeTimerRef.current !== null) {
+        window.clearTimeout(todayNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleStartCardSession = useCallback(
+    (targetCardIdx?: number) => {
+      const idx = typeof targetCardIdx === 'number' ? targetCardIdx : activeCardIndexRef.current;
+      const card = cardsStateRef.current[idx];
+      if (!card || card.isSkipped) return;
+      setIsDetailOpen(false);
+      setDetailTransitionPhase('idle');
+      setDetailThumbRect(null);
+      setDetailFloatingStartRect(null);
+      setDetailTargetRect(null);
+      setActiveRunnerCardIdx(idx);
+    },
+    []
+  );
+
+  const handlePersistPracticeSession = useCallback(
+    (record: PracticeSessionRecord): boolean => {
+      const cardIdx = cardsStateRef.current.findIndex((c) => c.id === record.cardId);
+      const card = cardIdx >= 0 ? cardsStateRef.current[cardIdx] : undefined;
+      if (!card) return false;
+
+      // 1. Idempotently persist detailed per-activity practice session record
+      const practiceSaved = upsertPracticeSession(record, activePreviewProfileId);
+      if (!practiceSaved) return false;
+
+      const category =
+        card.plan.activityCategory ?? inferActivityCategory(card.plan.id, card.plan.title);
+      const exerciseType = mapActivityCategoryToExerciseType(category, card.plan.id);
+      const computedMinutes = getPlanTotalMinutes(card.plan.activities, card.plan.durationMinutes);
+      const plannedDurationMinutes =
+        computedMinutes > 0 ? computedMinutes : inferDurationMinutes(card.plan.title);
+      const guidedMinutes =
+        record.totalGuidedSeconds > 0
+          ? Math.max(1, Math.round(record.totalGuidedSeconds / 60))
+          : null;
+
+      const detailParts: string[] = [];
+      if (record.totalGuidedSeconds > 0) {
+        detailParts.push(`Guided ${formatStepDuration(record.totalGuidedSeconds)}`);
+      }
+      if (record.totalConfirmedReps > 0) {
+        detailParts.push(`${record.totalConfirmedReps} reps`);
+      }
+      const executionSummary = detailParts.join(' · ') || 'Guided session';
+      const practiceSessionRecordId = `es::practice::${record.sessionId}`;
+
+      // 2. Persist into unified PlanFoundationStore
+      // - All targets reached on first run: mark card Completed (Tasks completed +1, deduplicated by logicalTaskId)
+      // - All targets reached on Restart: keep Tasks completed unchanged, record separate actual practice session
+      // - Ended early or skipped step: keep card uncompleted, record separate actual practice session if any work logged
+      const storeSaved = updatePlanStore((prev) => {
+        if (record.allTargetsReached) {
+          if (category === 'rest') return prev;
+          const alreadyDone = prev.taskCompletions.some(
+            (t) => t.logicalTaskId === record.logicalTaskId && t.status === 'done'
+          );
+          if (!alreadyDone) {
+            const { store } = completeTaskCard(prev, {
+              logicalTaskId: record.logicalTaskId,
+              dateKey: record.dateKey,
+              completedAt: record.endedAt,
+              hasExactTimestamp: true,
+              cardId: record.cardId,
+              planId: record.planId,
+              originalPlanId: card.originalPlanId ?? record.planId,
+              replacedFromPlanIds: card.replacedFromPlanIds ?? [],
+              title: record.planTitle,
+              exerciseSegments: [
+                {
+                  exerciseType,
+                  title: record.planTitle,
+                  plannedDurationMinutes,
+                  actualDurationMinutes: guidedMinutes,
+                  durationTrust: guidedMinutes !== null ? 'measured' : 'unknown',
+                  linkedHabitId: null,
+                },
+              ],
+              linkedHabitIds: [],
+              note: `Completed via Today · ${executionSummary}`,
+            });
+            return store;
+          }
+
+          // Restart completion: preserve existing TaskCompletionRecord (Tasks completed stays 1),
+          // and idempotently record this restarted practice session separately.
+          if (prev.exerciseSessions.some((s) => s.id === practiceSessionRecordId)) {
+            return prev;
+          }
+          const { store } = addExerciseSession(prev, {
+            id: practiceSessionRecordId,
+            exerciseType,
+            dateKey: record.dateKey,
+            occurredAt: record.endedAt,
+            hasExactTimestamp: true,
+            actualDurationMinutes: guidedMinutes,
+            durationTrust: guidedMinutes !== null ? 'measured' : 'unknown',
+            plannedDurationMinutes,
+            source: 'manual',
+            linkedHabitId: null,
+            title: record.planTitle,
+            note: `Restarted practice · ${executionSummary}`,
+          });
+          return store;
+        }
+
+        // Partial / ended-early / skipped session: never increment Tasks completed or mark card Completed
+        const hasAnyRealWork =
+          record.totalGuidedSeconds > 0 ||
+          record.totalConfirmedReps > 0 ||
+          record.steps.some((s) => s.status === 'completed');
+        if (!hasAnyRealWork) return prev;
+        if (prev.exerciseSessions.some((s) => s.id === practiceSessionRecordId)) {
+          return prev;
+        }
+        const { store } = addExerciseSession(prev, {
+          id: practiceSessionRecordId,
+          exerciseType,
+          dateKey: record.dateKey,
+          occurredAt: record.endedAt,
+          hasExactTimestamp: true,
+          actualDurationMinutes: guidedMinutes,
+          durationTrust: guidedMinutes !== null ? 'measured' : 'unknown',
+          plannedDurationMinutes,
+          source: 'manual',
+          linkedHabitId: null,
+          title: record.planTitle,
+          note: `Partial practice · ${executionSummary}`,
+        });
+        return store;
+      });
+
+      if (!storeSaved) return false;
+
+      if (record.allTargetsReached) {
+        setCardsState((prev) =>
+          prev.map((item, i) =>
+            i === cardIdx
+              ? { ...item, planState: 'completed', completedRecordId: record.logicalTaskId }
+              : item
+          )
+        );
+      }
+
+      return true;
+    },
+    [activePreviewProfileId, updatePlanStore]
+  );
+
+  const handleCloseRunner = useCallback(
+    (result: { saved: boolean; allTargetsReached: boolean; hadPractice: boolean }) => {
+      setActiveRunnerCardIdx(null);
+      if (result.saved && !result.allTargetsReached && result.hadPractice) {
+        showTodayNotice('Practice saved');
+      }
+    },
+    [showTodayNotice]
+  );
 
   const undoCardCompleted = useCallback((targetIdx: number) => {
     const card = cardsStateRef.current[targetIdx];
@@ -1965,36 +2303,6 @@ export default function App() {
       }, []),
     [cardsState]
   );
-  const allCardsSkipped = unskippedCardIndices.length === 0;
-  const bubbleCardIndex = useMemo(() => {
-    if (allCardsSkipped) return activeCardIndex;
-    if (!cardsState[activeCardIndex]?.isSkipped) return activeCardIndex;
-    return unskippedCardIndices[0] ?? activeCardIndex;
-  }, [allCardsSkipped, activeCardIndex, cardsState, unskippedCardIndices]);
-  const bubblePlan = cardsState[bubbleCardIndex]?.plan ?? currentPlan;
-
-  // Whether any unskipped suggestion has entered 'accepted' (In progress) or 'completed' (Done) state
-  const hasAnyAcceptedOrCompleted = useMemo(
-    () =>
-      cardsState.some(
-        (item) =>
-          !item.isSkipped &&
-          (item.planState === 'accepted' || item.planState === 'completed')
-      ),
-    [cardsState]
-  );
-
-  // Open expanded suggestion card positioned directly on the clicked list row's suggestion
-  const handleSelectListRow = useCallback((targetIdx: number) => {
-    setActiveVirtualIndex((prev) => {
-      const currentMod = ((prev % 3) + 3) % 3;
-      let diff = targetIdx - currentMod;
-      if (diff > 1) diff -= 3;
-      if (diff < -1) diff += 3;
-      return prev + diff;
-    });
-    setIsPlanCardOpen(true);
-  }, []);
 
   type TodayWeatherCondition =
     | 'thunderstorm'
@@ -2068,22 +2376,6 @@ export default function App() {
       ? WEATHER_ASSET_MAP[todayWeather.condition] ?? null
       : null;
 
-  // Collapsed suggestion bubble vertical swipe states (3 suggestions share 1 bubble)
-  const [bubbleDragY, setBubbleDragY] = useState<number>(0);
-  const [isDraggingBubble, setIsDraggingBubble] = useState<boolean>(false);
-  const [isBubblePressed, setIsBubblePressed] = useState<boolean>(false);
-  const [bubbleSwipeDir, setBubbleSwipeDir] = useState<1 | -1>(1);
-  const bubbleDragRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    currentX: number;
-    currentY: number;
-    startTime: number;
-  } | null>(null);
-  const didSwipeBubbleRef = useRef<boolean>(false);
-  const lastBubbleSwipeTimeRef = useRef<number>(-1000);
-
   // Carousel drag & swipe states
   const [dragDeltaX, setDragDeltaX] = useState<number>(0);
   const [isDraggingCarousel, setIsDraggingCarousel] = useState<boolean>(false);
@@ -2098,80 +2390,7 @@ export default function App() {
   const didSwipeCarouselRef = useRef<boolean>(false);
   const lastCarouselSwipeTimeRef = useRef<number>(-1000);
 
-  // Today home defaults to ambient normal state (card collapsed into bubble below Nova)
-  const [isPlanCardOpen, setIsPlanCardOpen] = useState<boolean>(false);
   const [isRestDay, setIsRestDay] = useState<boolean>(() => Boolean(initialTodayRestEvent));
-  const bubbleDisplayMode: 'rest' | 'all-skipped' | 'suggestion' = isRestDay
-    ? 'rest'
-    : allCardsSkipped
-    ? 'all-skipped'
-    : 'suggestion';
-  const fullBubbleText =
-    bubbleDisplayMode === 'rest'
-      ? REST_DAY_COPY.bubbleBody
-      : bubbleDisplayMode === 'all-skipped'
-      ? ALL_SKIPPED_BUBBLE_COPY.bubbleBody
-      : bubblePlan.bubblePrompt;
-  const prevBubbleDisplayModeRef = useRef<'rest' | 'all-skipped' | 'suggestion'>('suggestion');
-  const isBubbleModeTransitioning = prevBubbleDisplayModeRef.current !== bubbleDisplayMode;
-  useEffect(() => {
-    prevBubbleDisplayModeRef.current = bubbleDisplayMode;
-  }, [bubbleDisplayMode]);
-
-  
-  // Global Nova avatar display mode: '3d' (default official), 'static' (alpha PNG, no WebGL/motion), or 'none' (direct 3-card Today, no avatar/WebGL)
-  const [avatarMode, setAvatarMode] = useState<AvatarDisplayMode>(() => loadAvatarDisplayMode());
-  const [isAvatarModeMenuOpen, setIsAvatarModeMenuOpen] = useState<boolean>(false);
-  const avatarModeMenuRef = useRef<HTMLDivElement | null>(null);
-  const avatarModeBtnRef = useRef<HTMLButtonElement | null>(null);
-  const isNoAvatarMode = avatarMode === 'none';
-  const isStaticAvatarMode = avatarMode === 'static';
-  const isExpandedCardsVisible = isNoAvatarMode || isPlanCardOpen;
-  const [shouldMountToday3D, setShouldMountToday3D] = useState<boolean>(false);
-  const [isAvatarFirstFrameReady, setIsAvatarFirstFrameReady] = useState<boolean>(false);
-  const [isHomeLayoutReady, setIsHomeLayoutReady] = useState<boolean>(() => avatarMode === 'none');
-
-  const handleSelectAvatarMode = useCallback((nextMode: AvatarDisplayMode) => {
-    saveAvatarDisplayMode(nextMode);
-    setAvatarMode(nextMode);
-    setIsAvatarModeMenuOpen(false);
-    if (nextMode !== '3d') {
-      setShouldMountToday3D(false);
-      setIsAvatarFirstFrameReady(false);
-    }
-    if (nextMode === 'none') {
-      setIsHomeLayoutReady(true);
-    }
-  }, []);
-
-  // Close the Today avatar debug menu on outside click, Escape, or tab change
-  useEffect(() => {
-    if (!isAvatarModeMenuOpen) return;
-    if (activeTab !== 'Today') {
-      setIsAvatarModeMenuOpen(false);
-      return;
-    }
-    const handlePointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (avatarModeMenuRef.current?.contains(target)) return;
-      if (avatarModeBtnRef.current?.contains(target)) return;
-      setIsAvatarModeMenuOpen(false);
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        setIsAvatarModeMenuOpen(false);
-      }
-    };
-    window.addEventListener('pointerdown', handlePointerDown, true);
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => {
-      window.removeEventListener('pointerdown', handlePointerDown, true);
-      window.removeEventListener('keydown', handleKeyDown, true);
-    };
-  }, [isAvatarModeMenuOpen, activeTab]);
 
   // Hydrate isolated dev preview profile asynchronously ONLY when activePreviewProfileId is active
   // (never loaded in production shared deployments without ?preview=plan-review).
@@ -2224,27 +2443,6 @@ export default function App() {
     };
   }, [activePreviewProfileId]);
 
-  // Defer Today 3D Avatar chunk download & WebGL initialization until after interactive UI & static Nova paint
-  useEffect(() => {
-    if (avatarMode !== '3d' || shouldMountToday3D) return;
-    if (activeTab !== 'Today') return;
-    let cancelled = false;
-    let rafId2: number | null = null;
-    const rafId1 = window.requestAnimationFrame(() => {
-      rafId2 = window.requestAnimationFrame(() => {
-        if (!cancelled) {
-          void loadNovaAvatar3D().catch(() => {});
-          setShouldMountToday3D(true);
-        }
-      });
-    });
-    return () => {
-      cancelled = true;
-      window.cancelAnimationFrame(rafId1);
-      if (rafId2 !== null) window.cancelAnimationFrame(rafId2);
-    };
-  }, [avatarMode, shouldMountToday3D, activeTab]);
-
   // Discover tab saved bookmarks state (versioned localStorage, starts empty when unset)
   const [savedItemIds, setSavedItemIds] = useState<string[]>(() => loadSavedDiscoverIds());
   const [isSavedSheetOpen, setIsSavedSheetOpen] = useState<boolean>(false);
@@ -2258,10 +2456,8 @@ export default function App() {
     });
   }, []);
 
-  // Idle-prefetch Plan & Discover JS chunks right after Today first paint settles (never blocks first paint,
-  // and does not wait 2.2s for 3D WebGL so Plan is ready before the user taps Plan).
+  // Idle-prefetch Plan & Discover JS chunks right after Today first paint settles.
   useEffect(() => {
-    if (!isHomeLayoutReady) return;
     let cancelled = false;
     let idleId: number | null = null;
     let timerId: number | null = null;
@@ -2288,7 +2484,7 @@ export default function App() {
       }
       if (timerId !== null) window.clearTimeout(timerId);
     };
-  }, [isHomeLayoutReady]);
+  }, []);
 
   // Hold-to-complete animation state (3 seconds = 3000ms)
   const HOLD_DURATION_MS = 3000;
@@ -2308,6 +2504,14 @@ export default function App() {
 
   // Detail Sheet state
   const [isDetailOpen, setIsDetailOpen] = useState(false);
+  // Individual movement detail sheet state (preserves Today carousel & list scroll underneath)
+  const [activeMovementDetail, setActiveMovementDetail] = useState<MovementDetailEntry | null>(null);
+  const handleOpenMovementDetail = useCallback((step: PlanActivityStep) => {
+    setActiveMovementDetail(getMovementDetailForStep(step));
+  }, []);
+  const handleCloseMovementDetail = useCallback(() => {
+    setActiveMovementDetail(null);
+  }, []);
 
   // Chat modal overlay state
   const [isChatOpen, setIsChatOpen] = useState(false);
@@ -2381,13 +2585,10 @@ export default function App() {
 
   // Layout and transition geometry refs
   const phoneFrameRef = useRef<HTMLDivElement>(null);
-  const homeAvatarRef = useRef<HTMLDivElement>(null);
   const chatSheetRef = useRef<HTMLDivElement>(null);
   const planCardRef = useRef<HTMLDivElement>(null);
   const cardContentRef = useRef<HTMLDivElement>(null);
   const [cardContentHeight, setCardContentHeight] = useState<number | null>(null);
-  const companionContentRef = useRef<HTMLDivElement>(null);
-  const [companionGroupHeight, setCompanionGroupHeight] = useState<number | null>(null);
   const bottomBarRef = useRef<HTMLDivElement>(null);
   const [bottomBarHeight, setBottomBarHeight] = useState<number>(76);
   const shouldReduceMotion = Boolean(useReducedMotion());
@@ -2396,62 +2597,10 @@ export default function App() {
     width: typeof window !== 'undefined' && window.innerWidth > 0 ? Math.min(window.innerWidth, 393) : 393,
     height: typeof window !== 'undefined' && window.innerHeight > 0 ? Math.min(window.innerHeight, 852) : 844,
   }));
-  const [sheetMeasuredHeight, setSheetMeasuredHeight] = useState<number>(0);
 
-  // Exact bottom offset for expanded suggestion card: strictly above shared bottom navigation with guaranteed spacing (>= 14px)
-  const cardBottomOffset = Math.max(bottomBarHeight + 14, 90);
-
-  // Maximum card height to guarantee it stays strictly above Talk to Nova and leaves Nova's face visible
-  const maxCardAllowedHeight = useMemo(() => {
-    // Leave room for top status bar + header + Nova's face
-    // On short screens (< 680px), leave at least 195px; on regular screens, leave 240px
-    const topReserved = frameSize.height < 680 ? 195 : 240;
-    return Math.max(180, frameSize.height - cardBottomOffset - topReserved);
-  }, [frameSize.height, cardBottomOffset]);
-
-  // Transition state: 'idle' (resting on home) | 'opening' | 'open' (docked at drawer) | 'closing'
-  const [transitionPhase, setTransitionPhase] = useState<'idle' | 'opening' | 'open' | 'closing'>('idle');
-
-  // Live tracked position for the single persistent Avatar on Today home
-  const [homeAvatarRect, setHomeAvatarRect] = useState<{ top: number; left: number; width: number; height: number }>(() => {
-    const initW = typeof window !== 'undefined' && window.innerWidth > 0 ? Math.min(window.innerWidth, 393) : 393;
-    const initH = typeof window !== 'undefined' && window.innerHeight > 0 ? Math.min(window.innerHeight, 852) : 844;
-    const initSize = initH < 700 ? 204 : 248;
-    return {
-      top: initH < 700 ? 117 : 228,
-      left: (initW - initSize) / 2,
-      width: initSize,
-      height: initSize,
-    };
-  });
-
-  // Typing posture state for Nova
+  // Typing state for Nova
   const [isTyping, setIsTyping] = useState(false);
   const typingTimerRef = useRef<NodeJS.Timeout | null>(null);
-
-  // Measure live rect of homeAvatar inside phoneFrame at this exact instant
-  const getLiveHomeAvatarRect = useCallback(() => {
-    if (homeAvatarRef.current && phoneFrameRef.current) {
-      const fRect = phoneFrameRef.current.getBoundingClientRect();
-      const hRect = homeAvatarRef.current.getBoundingClientRect();
-      if (fRect.width > 0 && fRect.height > 0 && hRect.width > 0 && hRect.height > 0) {
-        return {
-          top: hRect.top - fRect.top,
-          left: hRect.left - fRect.left,
-          width: hRect.width,
-          height: hRect.height,
-        };
-      }
-    }
-    const fWidth = phoneFrameRef.current?.clientWidth || 393;
-    const defaultSize = frameSize.height < 700 ? 204 : 248;
-    return {
-      top: frameSize.height < 700 ? 117 : 228,
-      left: (fWidth - defaultSize) / 2,
-      width: defaultSize,
-      height: defaultSize,
-    };
-  }, [frameSize.height]);
 
   // Convert any element's viewport rect into phoneFrameRef padding-box local coordinates
   const toFrameLocalRect = useCallback((el: HTMLElement | null, fallbackRadius: number): MediaFrameRect | null => {
@@ -2511,22 +2660,12 @@ export default function App() {
       const rect = frameEl.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         setFrameSize({ width: rect.width, height: rect.height });
-        if (homeAvatarRef.current) {
-          const hRect = homeAvatarRef.current.getBoundingClientRect();
-          if (hRect.width > 0 && hRect.height > 0) {
-            setIsHomeLayoutReady(true);
-          }
-        }
       }
       if (bottomBarRef.current) {
         const bHeight = bottomBarRef.current.offsetHeight;
         if (bHeight > 0) {
           setBottomBarHeight(bHeight);
         }
-      }
-      const liveHome = getLiveHomeAvatarRect();
-      if (liveHome && liveHome.width > 0 && liveHome.height > 0) {
-        setHomeAvatarRect(liveHome);
       }
     };
     updateSize();
@@ -2536,264 +2675,13 @@ export default function App() {
     if (bottomBarRef.current) {
       ro.observe(bottomBarRef.current);
     }
-    if (homeAvatarRef.current) {
-      ro.observe(homeAvatarRef.current);
-    }
     window.addEventListener('resize', updateSize);
 
     return () => {
       ro.disconnect();
       window.removeEventListener('resize', updateSize);
     };
-  }, [activeTab, getLiveHomeAvatarRect]);
-
-  // Synchronize home avatar position on frameSize, tab, or avatarMode changes
-  useEffect(() => {
-    if (activeTab !== 'Today') return;
-    if (avatarMode === 'none') {
-      setIsHomeLayoutReady(true);
-      return;
-    }
-    const updateHome = () => {
-      const rect = getLiveHomeAvatarRect();
-      if (rect && rect.width > 0 && rect.height > 0) {
-        setHomeAvatarRect(rect);
-        if (phoneFrameRef.current && homeAvatarRef.current) {
-          const fRect = phoneFrameRef.current.getBoundingClientRect();
-          const hRect = homeAvatarRef.current.getBoundingClientRect();
-          if (fRect.width > 0 && fRect.height > 0 && hRect.width > 0 && hRect.height > 0) {
-            setIsHomeLayoutReady(true);
-          }
-        }
-      }
-    };
-    updateHome();
-    const timer = setTimeout(updateHome, 60);
-    return () => clearTimeout(timer);
-  }, [frameSize, activeTab, avatarMode, getLiveHomeAvatarRect]);
-
-  // App-level first-entrance animation & typewriter state for Today Nova bubble (plays once per app launch)
-  const bubbleEntranceRef = useRef<HTMLDivElement>(null);
-  const hasFinishedInitialBubbleEntranceRef = useRef<boolean>(
-    typeof window !== 'undefined' &&
-      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
-  );
-  const isEntranceRunningRef = useRef<boolean>(false);
-  const activeEntranceRunIdRef = useRef<number>(0);
-  const bubbleEntranceStartRafRef = useRef<number | null>(null);
-  const bubbleEntranceFinishTimerRef = useRef<number | null>(null);
-  const bubbleTypewriterStartDelayTimerRef = useRef<number | null>(null);
-  const bubbleTypewriterRafRef = useRef<number | null>(null);
-  const bubbleTypewriterSafetyTimerRef = useRef<number | null>(null);
-  const bubbleTypewriterTargetTextRef = useRef<string>('');
-  const bubbleAutoRotatePausedUntilRef = useRef<number>(0);
-  const [bubbleEntrancePhase, setBubbleEntrancePhase] = useState<'waiting' | 'entering' | 'done'>(() => {
-    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      return 'done';
-    }
-    return 'waiting';
-  });
-  const [isBubbleTypewriterActive, setIsBubbleTypewriterActive] = useState<boolean>(false);
-  const [bubbleTypedChars, setBubbleTypedChars] = useState<number>(0);
-
-  const clearInitialBubbleEntranceTimers = useCallback(() => {
-    if (bubbleEntranceStartRafRef.current !== null) {
-      cancelAnimationFrame(bubbleEntranceStartRafRef.current);
-      bubbleEntranceStartRafRef.current = null;
-    }
-    if (bubbleEntranceFinishTimerRef.current !== null) {
-      window.clearTimeout(bubbleEntranceFinishTimerRef.current);
-      bubbleEntranceFinishTimerRef.current = null;
-    }
-    if (bubbleTypewriterStartDelayTimerRef.current !== null) {
-      window.clearTimeout(bubbleTypewriterStartDelayTimerRef.current);
-      bubbleTypewriterStartDelayTimerRef.current = null;
-    }
-    if (bubbleTypewriterRafRef.current !== null) {
-      cancelAnimationFrame(bubbleTypewriterRafRef.current);
-      bubbleTypewriterRafRef.current = null;
-    }
-    if (bubbleTypewriterSafetyTimerRef.current !== null) {
-      window.clearTimeout(bubbleTypewriterSafetyTimerRef.current);
-      bubbleTypewriterSafetyTimerRef.current = null;
-    }
-  }, []);
-
-  const finishInitialBubbleEntranceImmediately = useCallback(() => {
-    activeEntranceRunIdRef.current += 1;
-    clearInitialBubbleEntranceTimers();
-    isEntranceRunningRef.current = false;
-    hasFinishedInitialBubbleEntranceRef.current = true;
-    bubbleTypewriterTargetTextRef.current = '';
-    setIsBubbleTypewriterActive(false);
-    setBubbleTypedChars(0);
-    setBubbleEntrancePhase('done');
-  }, [clearInitialBubbleEntranceTimers]);
-
-  // StrictMode-safe unmount cleanup for any running entrance RAF/timers
-  useEffect(() => {
-    return () => {
-      activeEntranceRunIdRef.current += 1;
-      clearInitialBubbleEntranceTimers();
-      isEntranceRunningRef.current = false;
-    };
-  }, [clearInitialBubbleEntranceTimers]);
-
-  const isAvatarDisplayed = avatarMode !== '3d' || isAvatarFirstFrameReady;
-  const isBubbleShownOnToday = isRestDay || !hasAnyAcceptedOrCompleted;
-
-  // Trigger bubble pop-in & typewriter strictly once on first Today launch when layout + Avatar are ready
-  useEffect(() => {
-    if (shouldReduceMotion) {
-      if (bubbleEntrancePhase !== 'done' || isBubbleTypewriterActive) {
-        finishInitialBubbleEntranceImmediately();
-      }
-      return;
-    }
-    if (hasFinishedInitialBubbleEntranceRef.current || isEntranceRunningRef.current) {
-      return;
-    }
-    if (activeTab !== 'Today' || isExpandedCardsVisible || isChatOpen || !isHomeLayoutReady || !isAvatarDisplayed) {
-      return;
-    }
-    if (!isBubbleShownOnToday) {
-      // Today opened directly onto "Today with Nova" board; mark first entrance consumed without injecting a bubble
-      finishInitialBubbleEntranceImmediately();
-      return;
-    }
-
-    isEntranceRunningRef.current = true;
-    const runId = ++activeEntranceRunIdRef.current;
-    const targetText = fullBubbleText;
-    const totalChars = targetText.length;
-    const typewriterDuration = Math.min(1600, Math.max(600, totalChars * 25));
-    bubbleTypewriterTargetTextRef.current = targetText;
-    setIsBubbleTypewriterActive(true);
-    setBubbleTypedChars(0);
-
-    bubbleEntranceStartRafRef.current = requestAnimationFrame(() => {
-      bubbleEntranceStartRafRef.current = null;
-      if (activeEntranceRunIdRef.current !== runId) return;
-
-      // Flush initial (opacity: 0, translateY(-5px), scale(0.94)) state before starting CSS pop-in
-      if (bubbleEntranceRef.current) {
-        void bubbleEntranceRef.current.offsetHeight;
-      }
-
-      const popInStartNow = performance.now();
-      bubbleAutoRotatePausedUntilRef.current = popInStartNow + 100 + typewriterDuration + 4000;
-      setBubbleEntrancePhase('entering');
-
-      bubbleEntranceFinishTimerRef.current = window.setTimeout(() => {
-        bubbleEntranceFinishTimerRef.current = null;
-        if (activeEntranceRunIdRef.current !== runId) return;
-        setBubbleEntrancePhase('done');
-      }, 270);
-
-      bubbleTypewriterStartDelayTimerRef.current = window.setTimeout(() => {
-        bubbleTypewriterStartDelayTimerRef.current = null;
-        if (activeEntranceRunIdRef.current !== runId) return;
-
-        const typeStartTime = performance.now();
-        bubbleAutoRotatePausedUntilRef.current = typeStartTime + typewriterDuration + 4000;
-
-        const finalizeTypewriter = () => {
-          if (activeEntranceRunIdRef.current !== runId) return;
-          if (bubbleTypewriterRafRef.current !== null) {
-            cancelAnimationFrame(bubbleTypewriterRafRef.current);
-            bubbleTypewriterRafRef.current = null;
-          }
-          if (bubbleTypewriterSafetyTimerRef.current !== null) {
-            window.clearTimeout(bubbleTypewriterSafetyTimerRef.current);
-            bubbleTypewriterSafetyTimerRef.current = null;
-          }
-          bubbleAutoRotatePausedUntilRef.current = performance.now() + 4000;
-          hasFinishedInitialBubbleEntranceRef.current = true;
-          isEntranceRunningRef.current = false;
-          bubbleTypewriterTargetTextRef.current = '';
-          setIsBubbleTypewriterActive(false);
-          setBubbleEntrancePhase('done');
-        };
-
-        bubbleTypewriterSafetyTimerRef.current = window.setTimeout(
-          finalizeTypewriter,
-          typewriterDuration + 120
-        );
-
-        const stepTypewriter = (now: number) => {
-          if (activeEntranceRunIdRef.current !== runId) {
-            bubbleTypewriterRafRef.current = null;
-            return;
-          }
-          const elapsed = Math.max(0, now - typeStartTime);
-          const nextCount =
-            elapsed >= typewriterDuration || totalChars === 0
-              ? totalChars
-              : Math.min(totalChars, Math.floor((elapsed / typewriterDuration) * totalChars));
-          setBubbleTypedChars((prev) => (prev === nextCount ? prev : nextCount));
-
-          if (elapsed < typewriterDuration && nextCount < totalChars) {
-            bubbleTypewriterRafRef.current = requestAnimationFrame(stepTypewriter);
-          } else {
-            finalizeTypewriter();
-          }
-        };
-
-        bubbleTypewriterRafRef.current = requestAnimationFrame(stepTypewriter);
-      }, 100);
-    });
-  }, [
-    shouldReduceMotion,
-    activeTab,
-    isExpandedCardsVisible,
-    isChatOpen,
-    isHomeLayoutReady,
-    isAvatarDisplayed,
-    isBubbleShownOnToday,
-    fullBubbleText,
-    bubbleEntrancePhase,
-    isBubbleTypewriterActive,
-    finishInitialBubbleEntranceImmediately,
-  ]);
-
-  // Cancel initial entrance & snap to final copy on tab switch, card open, chat open, or state copy change mid-typing
-  useEffect(() => {
-    const isActiveOrPending =
-      isEntranceRunningRef.current || isBubbleTypewriterActive || bubbleEntrancePhase === 'entering';
-    const leftBubbleView = activeTab !== 'Today' || isExpandedCardsVisible || isChatOpen || !isBubbleShownOnToday;
-    const textChangedMidTyping =
-      isActiveOrPending &&
-      bubbleTypewriterTargetTextRef.current !== '' &&
-      bubbleTypewriterTargetTextRef.current !== fullBubbleText;
-
-    if ((isActiveOrPending && leftBubbleView) || textChangedMidTyping) {
-      finishInitialBubbleEntranceImmediately();
-    }
-  }, [
-    activeTab,
-    isExpandedCardsVisible,
-    isChatOpen,
-    isBubbleShownOnToday,
-    fullBubbleText,
-    isBubbleTypewriterActive,
-    bubbleEntrancePhase,
-    finishInitialBubbleEntranceImmediately,
-  ]);
-
-  // Dynamically observe chatSheet height when open or resizing
-  useEffect(() => {
-    const sheetEl = chatSheetRef.current;
-    if (!sheetEl) return;
-    const updateSheet = () => {
-      if (sheetEl.clientHeight > 0) {
-        setSheetMeasuredHeight(sheetEl.clientHeight);
-      }
-    };
-    updateSheet();
-    const ro = new ResizeObserver(() => updateSheet());
-    ro.observe(sheetEl);
-    return () => ro.disconnect();
-  }, [isChatOpen]);
+  }, [activeTab]);
 
   // Pre-paint DOM measurement for settled detail hero target rect while opening
   useLayoutEffect(() => {
@@ -2834,7 +2722,7 @@ export default function App() {
     return () => ro.disconnect();
   }, [isDetailOpen, detailTransitionPhase, currentPlan.id, frameSize, measureSettledDetailHeroRect]);
 
-  // Dynamically observe planCard content height to animate height smoothly downward
+  // Dynamically observe planCard content height
   useEffect(() => {
     const el = cardContentRef.current;
     if (!el) return;
@@ -2847,34 +2735,7 @@ export default function App() {
     const ro = new ResizeObserver(() => updateHeight());
     ro.observe(el);
     return () => ro.disconnect();
-  }, [planState, currentPlan, isExpandedCardsVisible]);
-
-  // Dynamically observe companion bubble/board content height for 240ms ease-in-out transition
-  useEffect(() => {
-    const el = companionContentRef.current;
-    if (!el) return;
-    const updateCompanionHeight = () => {
-      if (el.offsetHeight > 0) {
-        setCompanionGroupHeight(el.offsetHeight);
-      }
-    };
-    updateCompanionHeight();
-    const ro = new ResizeObserver(() => updateCompanionHeight());
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [hasAnyAcceptedOrCompleted, isRestDay, allCardsSkipped, bubbleCardIndex, cardsState, frameSize]);
-
-  // Target coordinates for Nova docked at top edge of chat sheet
-  const drawerAvatarSize = frameSize.height < 700 ? 112 : 124;
-  const drawerWidth = drawerAvatarSize;
-  const drawerHeight = drawerAvatarSize;
-  const drawerLeft = (frameSize.width - drawerWidth) / 2;
-  const effectiveSheetHeight = sheetMeasuredHeight > 0
-    ? sheetMeasuredHeight
-    : Math.min(frameSize.height * 0.74, 580);
-  const sheetTop = frameSize.height - effectiveSheetHeight;
-  // Nova peeks naturally over the rounded drawer edge: ~52% above, lower body resting inside the pt-14 header space
-  const drawerTop = sheetTop - drawerAvatarSize * 0.52;
+  }, [planState, currentPlan]);
 
   const cancelPendingAndActiveCardUpdate = useCallback(() => {
     cardWipeCancelledRef.current = true;
@@ -2930,7 +2791,6 @@ export default function App() {
       expectedVirtualIdxDuringWipeRef.current = nextVal;
       return nextVal;
     });
-    setIsPlanCardOpen(true);
     window.setTimeout(() => {
       isProgrammaticCenteringRef.current = false;
     }, 0);
@@ -2998,45 +2858,30 @@ export default function App() {
     setDetailTransitionPhase('closing');
   }, [getLiveThumbnailRect, toFrameLocalRect, detailTransitionPhase, detailTargetRect]);
 
-  // Handle escape key to close detail modal or expanded suggestion card
+  // Handle escape key to close detail modal
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (activeRunnerCardIdx !== null || activeMovementDetail !== null) return;
         if (isDetailOpen) {
           closeDetailWithTransition();
-        } else if (!isChatOpen && !isNoAvatarMode && isPlanCardOpen) {
-          setIsPlanCardOpen(false);
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isDetailOpen, isChatOpen, isNoAvatarMode, isPlanCardOpen, closeDetailWithTransition]);
+  }, [activeRunnerCardIdx, activeMovementDetail, isDetailOpen, closeDetailWithTransition]);
 
-  // Keep avatar transitionPhase settled when not in 3D mode (no flying character animation)
-  useEffect(() => {
-    if (avatarMode !== '3d') {
-      setTransitionPhase(isChatOpen ? 'open' : 'idle');
-    }
-  }, [avatarMode, isChatOpen]);
-
-  // Coordinated Transition Open / Close triggers
+  // Open / Close Nova Chat drawer
   const openChatWithTransition = useCallback((chatSetup?: () => void) => {
     cancelPendingAndActiveCardUpdate();
     setActivePlanChat(null);
     setPlanChatTextEvent(null);
     lastPlanUserMessageRef.current = '';
-    if (avatarMode === '3d') {
-      const liveRect = getLiveHomeAvatarRect();
-      if (liveRect && liveRect.width > 0) {
-        setHomeAvatarRect(liveRect);
-      }
-    }
     if (chatSetup) chatSetup();
     setIsChatSheetExited(false);
     setIsChatOpen(true);
-    setTransitionPhase(avatarMode === '3d' ? 'opening' : 'open');
-  }, [avatarMode, cancelPendingAndActiveCardUpdate, getLiveHomeAvatarRect]);
+  }, [cancelPendingAndActiveCardUpdate]);
 
   const openPlanNovaChat = useCallback((request: PlanNovaChatRequest) => {
     adjustSessionRef.current = null;
@@ -3063,8 +2908,7 @@ export default function App() {
     isNearBottomRef.current = true;
     setIsChatSheetExited(false);
     setIsChatOpen(true);
-    setTransitionPhase(avatarMode === '3d' ? 'opening' : 'open');
-  }, [avatarMode]);
+  }, []);
 
   const scrollPlanChatToBottom = useCallback(() => {
     isNearBottomRef.current = true;
@@ -3090,20 +2934,13 @@ export default function App() {
   }, []);
 
   const closeChatWithTransition = useCallback(() => {
-    if (avatarMode === '3d') {
-      const liveRect = getLiveHomeAvatarRect();
-      if (liveRect && liveRect.width > 0) {
-        setHomeAvatarRect(liveRect);
-      }
-    }
     setIsChatOpen(false);
     setActivePlanChat(null);
     setPlanChatTextEvent(null);
     lastPlanUserMessageRef.current = '';
-    setTransitionPhase(avatarMode === '3d' ? 'closing' : 'idle');
     setIsTyping(false);
     if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
-  }, [avatarMode, getLiveHomeAvatarRect]);
+  }, []);
 
   // Monitor user scrolling: if user scrolls up, do not force scroll down on new messages
   const handleChatScroll = useCallback(() => {
@@ -3639,6 +3476,7 @@ export default function App() {
   const isSharedBottomNavHidden =
     isChatOpen ||
     isDetailOpen ||
+    activeMovementDetail !== null ||
     isSavedSheetOpen ||
     (activeTab === 'Plan' && isPlanOverlayOpen);
 
@@ -3886,20 +3724,10 @@ export default function App() {
     cancelHold();
   }, [activeVirtualIndex, cancelHold]);
 
-  // Safety guard: ensure transitionPhase returns to idle if Avatar onAnimationComplete doesn't fire
-  useEffect(() => {
-    if (isChatOpen || transitionPhase !== 'closing') return;
-    const fallback = window.setTimeout(() => {
-      setTransitionPhase('idle');
-    }, 450);
-    return () => window.clearTimeout(fallback);
-  }, [isChatOpen, transitionPhase]);
-
-  // Trigger card content wipe animation immediately once Chat is closed AND Avatar/backdrop have returned home
+  // Trigger card content wipe animation once Chat is closed
   useEffect(() => {
     if (
       isChatOpen ||
-      transitionPhase !== 'idle' ||
       activeTab !== 'Today' ||
       isDetailOpen ||
       !pendingPlanUpdate
@@ -3920,7 +3748,7 @@ export default function App() {
     expectedCardIdDuringWipeRef.current = update.cardId;
     cancelHoldImmediate();
 
-    const needsCarouselCenter = activeCardIndexRef.current !== targetIdx || !isExpandedCardsVisible;
+    const needsCarouselCenter = activeCardIndexRef.current !== targetIdx;
     if (needsCarouselCenter) {
       centerCarouselOnCardIdx(targetIdx);
     } else {
@@ -3972,19 +3800,17 @@ export default function App() {
     };
   }, [
     isChatOpen,
-    transitionPhase,
     activeTab,
     isDetailOpen,
     pendingPlanUpdate,
     cardsState,
-    isExpandedCardsVisible,
     activeVirtualIndex,
     cancelHoldImmediate,
     centerCarouselOnCardIdx,
     cancelPendingAndActiveCardUpdate,
   ]);
 
-  // Interrupt and cleanly settle any pending/active card replacement on user navigation or card close
+  // Interrupt and cleanly settle any pending/active card replacement on user navigation
   useEffect(() => {
     if (!activeCardWipeAnim && cardWipeDelayTimerRef.current === null) return;
     const activeSlotMatches =
@@ -3993,7 +3819,6 @@ export default function App() {
 
     if (
       activeTab !== 'Today' ||
-      !isExpandedCardsVisible ||
       isDetailOpen ||
       isChatOpen ||
       (!isProgrammaticCenteringRef.current && !activeSlotMatches)
@@ -4002,7 +3827,6 @@ export default function App() {
     }
   }, [
     activeTab,
-    isExpandedCardsVisible,
     isDetailOpen,
     isChatOpen,
     activeVirtualIndex,
@@ -4019,179 +3843,29 @@ export default function App() {
     });
   }, []);
 
-  // Carousel card width & horizontal step:
-  // - 3D / Static avatar: compact floating card (~312px on 393px screen)
-  // - No avatar: enlarged combo card (availableWidth - 40px => 353px on 393px, 335px on 375px)
-  //   with side-card step tuned so scaled neighbors (0.925x) visibly peek on both edges.
+  // Today combo card width & horizontal step (353px on 393px screen, 335px on 375px)
+  // with side-card step tuned so scaled neighbors (0.925x) visibly peek on both edges.
   const carouselCardWidth = useMemo(
-    () =>
-      isNoAvatarMode
-        ? Math.min(400, Math.max(295, frameSize.width - 40))
-        : Math.min(312, Math.max(268, frameSize.width - 80)),
-    [frameSize.width, isNoAvatarMode]
+    () => Math.min(400, Math.max(295, frameSize.width - 40)),
+    [frameSize.width]
   );
-  const carouselStepX = isNoAvatarMode
-    ? Math.round(carouselCardWidth * 0.9625 + 9)
-    : carouselCardWidth + 14;
+  const carouselStepX = Math.round(carouselCardWidth * 0.9625 + 9);
+  // Today card height: min(540px, 65dvh), further clamped by actual space between
+  // Today header bottom edge and shared bottom nav top edge (leaving >=24px symmetric top/bottom margin).
+  const noAvatarCardHeight = useMemo(() => {
+    const headerHeight = 84; // status bar + Today header
+    const availableBetweenHeaderAndNav = frameSize.height - headerHeight - bottomBarHeight;
+    const minSymmetricMarginTotal = 48; // >=24px top and >=24px bottom (room for pagination dots)
+    const dvhCap = Math.round(frameSize.height * 0.65);
+    return Math.max(
+      260,
+      Math.min(540, dvhCap, availableBetweenHeaderAndNav - minSymmetricMarginTotal)
+    );
+  }, [frameSize.height, bottomBarHeight]);
   const virtualSlots = useMemo(
     () => [-3, -2, -1, 0, 1, 2, 3].map((offset) => activeVirtualIndex + offset),
     [activeVirtualIndex]
   );
-
-  // Collapsed suggestion bubble vertical swipe handlers (swipe up = next, swipe down = prev, tap = open card)
-  const handleBubblePointerDown = useCallback((e: React.PointerEvent<HTMLElement>) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    setIsBubblePressed(true);
-    didSwipeBubbleRef.current = false;
-    bubbleDragRef.current = {
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      currentX: e.clientX,
-      currentY: e.clientY,
-      startTime: performance.now(),
-    };
-  }, []);
-
-  const handleBubbleTouchStart = useCallback((e: React.TouchEvent<HTMLElement>) => {
-    setIsBubblePressed(true);
-    if (bubbleDragRef.current) return;
-    const touch = e.touches[0];
-    if (!touch) return;
-    didSwipeBubbleRef.current = false;
-    bubbleDragRef.current = {
-      pointerId: -999,
-      startX: touch.clientX,
-      startY: touch.clientY,
-      currentX: touch.clientX,
-      currentY: touch.clientY,
-      startTime: performance.now(),
-    };
-  }, []);
-
-  const canRotateBubble = !isRestDay && unskippedCardIndices.length > 1;
-
-  const stepBubbleSuggestion = useCallback((step: 1 | -1) => {
-    if (!canRotateBubble) return;
-    finishInitialBubbleEntranceImmediately();
-    setBubbleSwipeDir(step);
-    setActiveVirtualIndex((prev) => {
-      const currentMod = ((prev % 3) + 3) % 3;
-      const baseIdx = !cardsState[currentMod]?.isSkipped
-        ? currentMod
-        : (unskippedCardIndices[0] ?? currentMod);
-      for (let offset = 1; offset <= 3; offset++) {
-        const candidate = (((baseIdx + step * offset) % 3) + 3) % 3;
-        if (!cardsState[candidate]?.isSkipped) {
-          let diff = candidate - currentMod;
-          if (step > 0 && diff <= 0) diff += 3;
-          if (step < 0 && diff >= 0) diff -= 3;
-          return prev + diff;
-        }
-      }
-      return prev;
-    });
-  }, [canRotateBubble, cardsState, unskippedCardIndices, finishInitialBubbleEntranceImmediately]);
-
-  const handleBubbleWheel = useCallback((e: React.WheelEvent<HTMLElement>) => {
-    if (isExpandedCardsVisible || !canRotateBubble) return;
-    if (Math.abs(e.deltaY) >= 12 && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-      const now = performance.now();
-      if (now - lastBubbleSwipeTimeRef.current < 280) return;
-      lastBubbleSwipeTimeRef.current = now;
-      const step: 1 | -1 = e.deltaY > 0 ? 1 : -1;
-      stepBubbleSuggestion(step);
-    }
-  }, [isExpandedCardsVisible, canRotateBubble, stepBubbleSuggestion]);
-
-  useEffect(() => {
-    if (isExpandedCardsVisible || !canRotateBubble) {
-      bubbleDragRef.current = null;
-      setIsDraggingBubble(false);
-      setBubbleDragY(0);
-      return;
-    }
-
-    const updateBubbleDrag = (clientX: number, clientY: number) => {
-      const drag = bubbleDragRef.current;
-      if (!drag) return;
-      drag.currentX = clientX;
-      drag.currentY = clientY;
-      const dx = clientX - drag.startX;
-      const dy = clientY - drag.startY;
-
-      if (Math.abs(dy) >= 6 && Math.abs(dy) > Math.abs(dx)) {
-        setIsDraggingBubble(true);
-        const dampedY = Math.max(-10, Math.min(10, dy * 0.32));
-        setBubbleDragY(dampedY);
-      }
-      if (Math.abs(dy) >= 12 && Math.abs(dy) > Math.abs(dx)) {
-        didSwipeBubbleRef.current = true;
-      }
-    };
-
-    const completeBubbleDrag = () => {
-      const drag = bubbleDragRef.current;
-      if (!drag) return;
-      const dx = drag.currentX - drag.startX;
-      const dy = drag.currentY - drag.startY;
-
-      if (Math.abs(dy) >= 12 && Math.abs(dy) > Math.abs(dx)) {
-        didSwipeBubbleRef.current = true;
-        lastBubbleSwipeTimeRef.current = performance.now();
-        // Swipe up (dy < 0) advances to next unskipped item; swipe down (dy > 0) goes to previous unskipped item
-        const step: 1 | -1 = dy < 0 ? 1 : -1;
-        stepBubbleSuggestion(step);
-      }
-
-      setIsDraggingBubble(false);
-      setIsBubblePressed(false);
-      setBubbleDragY(0);
-      bubbleDragRef.current = null;
-    };
-
-    const onPointerMove = (e: PointerEvent) => {
-      const drag = bubbleDragRef.current;
-      if (!drag || drag.pointerId !== e.pointerId) return;
-      updateBubbleDrag(e.clientX, e.clientY);
-    };
-
-    const onPointerUp = (e: PointerEvent) => {
-      const drag = bubbleDragRef.current;
-      if (!drag || drag.pointerId !== e.pointerId) return;
-      completeBubbleDrag();
-    };
-
-    const onTouchMove = (e: TouchEvent) => {
-      const drag = bubbleDragRef.current;
-      if (!drag || drag.pointerId !== -999) return;
-      const touch = e.touches[0];
-      if (!touch) return;
-      updateBubbleDrag(touch.clientX, touch.clientY);
-    };
-
-    const onTouchEnd = () => {
-      const drag = bubbleDragRef.current;
-      if (!drag || drag.pointerId !== -999) return;
-      completeBubbleDrag();
-    };
-
-    window.addEventListener('pointermove', onPointerMove, { passive: true });
-    window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', onPointerUp);
-    window.addEventListener('touchmove', onTouchMove, { passive: true });
-    window.addEventListener('touchend', onTouchEnd);
-    window.addEventListener('touchcancel', onTouchEnd);
-
-    return () => {
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerUp);
-      window.removeEventListener('touchmove', onTouchMove);
-      window.removeEventListener('touchend', onTouchEnd);
-      window.removeEventListener('touchcancel', onTouchEnd);
-    };
-  }, [isExpandedCardsVisible, canRotateBubble, stepBubbleSuggestion]);
 
   const handleCarouselPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -4223,13 +3897,6 @@ export default function App() {
 
   // Global drag tracking for the 3-card suggestion carousel
   useEffect(() => {
-    if (!isExpandedCardsVisible) {
-      carouselDragRef.current = null;
-      setIsDraggingCarousel(false);
-      setDragDeltaX(0);
-      return;
-    }
-
     const updateDragPosition = (clientX: number, clientY: number, rawEvent: Event) => {
       const drag = carouselDragRef.current;
       if (!drag) return;
@@ -4238,13 +3905,13 @@ export default function App() {
       drag.currentX = clientX;
 
       if (drag.axis === null) {
-        if (Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(dy) * 1.1) {
+        if (Math.abs(dy) >= 6 && Math.abs(dy) >= Math.abs(dx)) {
+          drag.axis = 'y';
+        } else if (Math.abs(dx) >= 8 && Math.abs(dx) > Math.abs(dy) * 1.25) {
           drag.axis = 'x';
           didSwipeCarouselRef.current = true;
           cancelHold();
           setIsDraggingCarousel(true);
-        } else if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx)) {
-          drag.axis = 'y';
         }
       }
 
@@ -4320,7 +3987,7 @@ export default function App() {
       window.removeEventListener('touchend', onTouchEnd);
       window.removeEventListener('touchcancel', onTouchEnd);
     };
-  }, [isExpandedCardsVisible, cancelHold]);
+  }, [cancelHold]);
 
   // Handle touch moving outside button boundary (finger slide out)
   const handleTouchMove = (e: React.TouchEvent<HTMLButtonElement>) => {
@@ -4470,119 +4137,6 @@ export default function App() {
           <div className="absolute -bottom-8 -right-8 w-64 h-44 rounded-full bg-radial from-[#FAD0E5]/55 via-[#F6DFED]/25 to-transparent blur-2xl" />
         </div>
 
-        {/* Continuous Unified Nova Avatar:
-            - 3D avatar: flies seamlessly between Home and Chat Drawer with full 3D WebGL fur & animations
-            - Static avatar: completely stationary alpha-transparent PNG on Today Home (no breathing/blinking/boop/flying, no WebGL)
-            - No avatar: unmounted completely (no avatar, no WebGL) */}
-        {avatarMode === '3d' && (
-          <motion.div
-            id="today-unified-avatar-container"
-            data-avatar-mode="3d"
-            aria-hidden={activeTab !== 'Today'}
-            style={{
-              visibility: activeTab === 'Today' ? 'visible' : 'hidden',
-              opacity: activeTab === 'Today' ? 1 : 0,
-              pointerEvents: activeTab === 'Today' ? 'auto' : 'none',
-            }}
-            className={`absolute flex items-center justify-center select-none ${
-              activeTab !== 'Today'
-                ? 'invisible opacity-0 pointer-events-none -z-10'
-                : isChatOpen || transitionPhase !== 'idle'
-                ? 'visible opacity-100 z-50 pointer-events-auto'
-                : 'visible opacity-100 z-25 pointer-events-auto'
-            }`}
-            initial={false}
-            animate={{
-              top: isChatOpen ? drawerTop : homeAvatarRect.top,
-              left: isChatOpen ? drawerLeft : homeAvatarRect.left,
-              width: isChatOpen ? drawerWidth : homeAvatarRect.width,
-              height: isChatOpen ? drawerHeight : homeAvatarRect.height,
-            }}
-            transition={
-              transitionPhase === 'idle' && !isChatOpen
-                ? { duration: 0 }
-                : shouldReduceMotion
-                ? { duration: 0.05 }
-                : {
-                    duration: isChatOpen ? 0.42 : 0.36,
-                    ease: isChatOpen ? [0.32, 0.72, 0, 1] : [0.25, 1, 0.5, 1],
-                  }
-            }
-            onAnimationComplete={() => {
-              if (!isChatOpen) {
-                setTransitionPhase('idle');
-              } else {
-                setTransitionPhase('open');
-              }
-            }}
-          >
-            {/* Soft lilac & warm blush halo behind character (subtler when docked) */}
-            <motion.div 
-              animate={{ opacity: isChatOpen ? 0.35 : 0.85, scale: isChatOpen ? 0.85 : 1 }}
-              transition={{ duration: isChatOpen ? 0.25 : 0.32 }}
-              className="absolute inset-1 rounded-full bg-radial from-[#F4EEFE]/90 via-[#FDF1F5]/45 to-transparent blur-2xl pointer-events-none -z-10" 
-            />
-
-            <div
-              className={`w-full h-full relative flex items-center justify-center ${
-                activeTab === 'Today' ? 'pointer-events-auto' : 'pointer-events-none'
-              }`}
-            >
-              {!isAvatarFirstFrameReady && (
-                <FurryNovaStaticAvatar
-                  size={isChatOpen ? drawerWidth : homeAvatarRect.width}
-                  isListening={isChatOpen && (isTyping || sheetInput.trim().length > 0)}
-                  className="w-full h-full"
-                />
-              )}
-              {shouldMountToday3D && (
-                <div
-                  className={`absolute inset-0 w-full h-full transition-opacity duration-200 ${
-                    isAvatarFirstFrameReady ? 'opacity-100' : 'opacity-0 pointer-events-none'
-                  }`}
-                >
-                  <React.Suspense fallback={null}>
-                    <LazyNovaAvatar3D
-                      isActiveTab={activeTab === 'Today' && selectedNavTab === 'Today'}
-                      isTransitioning={transitionPhase === 'opening' || transitionPhase === 'closing'}
-                      className="w-full h-full"
-                      mode="3d"
-                      isListening={isChatOpen && (isTyping || sheetInput.trim().length > 0)}
-                      onReady={() => setIsAvatarFirstFrameReady(true)}
-                      onBoop={() => {
-                        // gentle boop feedback
-                      }}
-                    />
-                  </React.Suspense>
-                </div>
-              )}
-            </div>
-          </motion.div>
-        )}
-
-        {isStaticAvatarMode && (
-          <div
-            id="today-unified-avatar-container"
-            data-avatar-mode="static"
-            aria-hidden={activeTab !== 'Today' || isChatOpen}
-            style={{
-              visibility: activeTab === 'Today' && !isChatOpen ? 'visible' : 'hidden',
-              opacity: activeTab === 'Today' && !isChatOpen ? 1 : 0,
-              top: `${homeAvatarRect.top}px`,
-              left: `${homeAvatarRect.left}px`,
-              width: `${homeAvatarRect.width}px`,
-              height: `${homeAvatarRect.height}px`,
-            }}
-            className={`absolute flex items-center justify-center select-none pointer-events-none ${
-              activeTab !== 'Today' || isChatOpen ? '-z-10' : 'z-25'
-            }`}
-          >
-            <div className="w-full h-full relative flex items-center justify-center">
-              <NovaStaticImageAvatar className="w-full h-full" />
-            </div>
-          </div>
-        )}
-
         {/* Continuous Shared-Element Media Transition Element */}
         {((detailTransitionPhase === 'opening' && detailFloatingStartRect && detailTargetRect) ||
           (detailTransitionPhase === 'closing' && detailFloatingStartRect && detailThumbRect)) && (() => {
@@ -4709,7 +4263,7 @@ export default function App() {
         })()}
 
         {/* 1. iOS Status Bar (44px Height Standard Safe Area) */}
-        <div className="pt-3.5 pb-1 px-7 flex items-center justify-between text-[13px] leading-[18px] font-semibold text-[#1C1C1E] select-none shrink-0 z-30">
+        <div className="pt-3.5 pb-1 px-7 flex items-center justify-between text-[13px] leading-[18px] font-semibold text-[#1C1C1E] select-none pointer-events-none shrink-0 z-[85]">
           <span className="tracking-tight">9:41</span>
           <div className="flex items-center gap-1.5">
             {/* Cellular signal bars */}
@@ -4727,22 +4281,14 @@ export default function App() {
           </div>
         </div>
 
-        {/* 2. Top Header Bar (Fixed 48px outer flow height so Today header never pushes Avatar or tasks) */}
-        <header
-          onClick={() => {
-            if (activeTab === 'Today' && !isNoAvatarMode && isPlanCardOpen) {
-              setIsPlanCardOpen(false);
-            }
-          }}
-          className="relative px-5 pt-1 pb-1.5 h-[48px] overflow-visible shrink-0 z-40"
-        >
+        {/* 2. Top Header Bar */}
+        <header className="relative px-5 pt-1 pb-1.5 h-[48px] overflow-visible shrink-0 z-40">
           {/* Today Unified Header (Kept mounted across tabs so weather PNG never re-fetches) */}
           {(() => {
             const isShortViewport = frameSize.height < 700;
-            const iconSize = isNoAvatarMode ? (isShortViewport ? 68 : 74) : isShortViewport ? 96 : 112;
-            // Stable slot dimensions matching tallest weather subject (336x331 / 512) so switching states never shifts the greeting
-            const iconSlotWidth = isNoAvatarMode ? (isShortViewport ? 46 : 52) : isShortViewport ? 63 : 74;
-            const iconSlotHeight = isNoAvatarMode ? 44 : isShortViewport ? 62 : 72;
+            const iconSize = isShortViewport ? 68 : 74;
+            const iconSlotWidth = isShortViewport ? 46 : 52;
+            const iconSlotHeight = 44;
             const insets = weatherAssetSrc ? WEATHER_ASSET_INSETS[weatherAssetSrc] : null;
             const imgTop = insets ? Number((iconSlotHeight / 2 - iconSize * insets.centerYRatio).toFixed(2)) : 0;
             const imgRight = insets ? Number((-iconSize * insets.rightRatio).toFixed(2)) : 0;
@@ -4762,8 +4308,8 @@ export default function App() {
                   Genki
                 </span>
 
-                <div className="relative flex items-center gap-1 shrink-0">
-                  {weatherAssetSrc && (
+                {weatherAssetSrc && (
+                  <div className="relative flex items-center shrink-0">
                     <div
                       id="today-weather-icon-wrap"
                       aria-hidden="true"
@@ -4795,82 +4341,8 @@ export default function App() {
                         className="block pointer-events-none select-none"
                       />
                     </div>
-                  )}
-
-                  {/* Compact Top-Right Avatar Debug Mode Trigger + Single-Select Radio Menu */}
-                  <div className="relative z-40 shrink-0 -mr-1.5">
-                    <button
-                      ref={avatarModeBtnRef}
-                      type="button"
-                      id="today-avatar-mode-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setIsAvatarModeMenuOpen((prev) => !prev);
-                      }}
-                      aria-label="Avatar display mode"
-                      aria-haspopup="menu"
-                      aria-expanded={isAvatarModeMenuOpen}
-                      aria-controls="today-avatar-mode-menu"
-                      title="Avatar mode"
-                      className="w-[44px] h-[44px] min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center cursor-pointer active:scale-95 transition-transform focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
-                    >
-                      <span className="w-[30px] h-[30px] rounded-full bg-white/75 hover:bg-white/95 backdrop-blur-md border border-black/[0.06] shadow-[0_2px_8px_rgba(32,26,56,0.08)] flex items-center justify-center text-[#5E5BAE] transition-colors">
-                        <SlidersHorizontal className="w-[14px] h-[14px] stroke-[2.2]" />
-                      </span>
-                    </button>
-
-                    <AnimatePresence>
-                      {isAvatarModeMenuOpen && (
-                        <motion.div
-                          ref={avatarModeMenuRef}
-                          id="today-avatar-mode-menu"
-                          role="radiogroup"
-                          aria-label="Avatar display mode"
-                          initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: -6, scale: 0.96 }}
-                          animate={{ opacity: 1, y: 0, scale: 1 }}
-                          exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: -4, scale: 0.96 }}
-                          transition={{ duration: shouldReduceMotion ? 0.05 : 0.16, ease: 'easeOut' }}
-                          onClick={(e) => e.stopPropagation()}
-                          className="absolute right-[6px] top-[44px] z-[80] w-[176px] rounded-[16px] bg-white/96 backdrop-blur-xl border border-black/[0.07] shadow-[0_12px_32px_-6px_rgba(24,20,44,0.18),0_2px_6px_rgba(24,20,44,0.06)] p-1.5 flex flex-col gap-0.5"
-                        >
-                          {AVATAR_DISPLAY_MODE_OPTIONS.map((option) => {
-                            const isSelected = avatarMode === option.value;
-                            return (
-                              <button
-                                key={option.value}
-                                type="button"
-                                role="radio"
-                                aria-checked={isSelected}
-                                data-avatar-mode-option={option.value}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleSelectAvatarMode(option.value);
-                                }}
-                                className={`w-full min-h-[38px] px-2.5 py-2 rounded-[11px] flex items-center justify-between gap-2 text-left text-[13px] leading-[18px] cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#5E5BAE] ${
-                                  isSelected
-                                    ? 'bg-[#5E5BAE]/[0.10] text-[#51489A] font-semibold'
-                                    : 'text-[#211D2C] hover:bg-black/[0.04] font-medium'
-                                }`}
-                              >
-                                <span className="truncate">{option.label}</span>
-                                <span
-                                  aria-hidden="true"
-                                  className={`w-[16px] h-[16px] rounded-full flex items-center justify-center shrink-0 border transition-colors ${
-                                    isSelected
-                                      ? 'border-[#5E5BAE] bg-[#5E5BAE] text-white'
-                                      : 'border-black/20 bg-transparent'
-                                  }`}
-                                >
-                                  {isSelected && <Check className="w-[10px] h-[10px] stroke-[3]" />}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
                   </div>
-                </div>
+                )}
               </div>
             );
           })()}
@@ -4903,929 +4375,151 @@ export default function App() {
         {/* 3. Main Body Content: Today View */}
         <div
           id="today-scroll-container"
-          onScroll={() => {
-            const liveRect = getLiveHomeAvatarRect();
-            if (liveRect && liveRect.width > 0 && liveRect.height > 0) {
-              setHomeAvatarRect(liveRect);
-            }
+          style={{
+            paddingTop: '0px',
+            paddingBottom: `${bottomBarHeight}px`,
           }}
-          style={
-            isNoAvatarMode
-              ? {
-                  paddingTop: '16px',
-                  paddingBottom: `${Math.max(bottomBarHeight + 6, 78)}px`,
-                }
-              : {
-                  paddingBottom: `${Math.max(bottomBarHeight + 16, 92)}px`,
-                }
-          }
-          className={`flex-1 relative ${
-            isExpandedCardsVisible ? 'overflow-hidden' : 'overflow-y-auto overflow-x-hidden no-scrollbar'
-          } ${isNoAvatarMode ? '' : 'pt-1'} flex-col items-center justify-start ${
+          className={`flex-1 relative overflow-hidden flex-col items-center justify-start ${
             activeTab === 'Today' ? 'flex' : 'hidden'
           }`}
         >
-          {/* Click-outside backdrop: only when expanding cards over Avatar (never in No avatar mode) */}
-          <AnimatePresence>
-            {!isNoAvatarMode && isPlanCardOpen && (
-              <>
-                {/* Full-screen click-outside dismiss target */}
-                <motion.div
-                  key="today-card-backdrop-dismiss"
-                  id="today-card-backdrop"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: shouldReduceMotion ? 0.05 : 0.2 }}
-                  onClick={() => setIsPlanCardOpen(false)}
-                  className="absolute inset-0 z-15 cursor-pointer"
-                  aria-label="Close suggestion card"
-                />
-
-                {/* Feathered lower glass blur behind cards only — no hard horizontal boundary line */}
-                <motion.div
-                  key="today-card-backdrop-blur"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: shouldReduceMotion ? 0.05 : 0.24 }}
-                  style={{
-                    bottom: `${Math.max(bottomBarHeight - 16, 60)}px`,
-                    WebkitMaskImage:
-                      'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.65) 38%, rgba(0,0,0,0.95) 72%, transparent 100%)',
-                    maskImage:
-                      'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.65) 38%, rgba(0,0,0,0.95) 72%, transparent 100%)',
-                  }}
-                  className="absolute inset-x-0 top-[360px] z-15 bg-white/22 backdrop-blur-[6px] pointer-events-none"
-                />
-              </>
-            )}
-          </AnimatePresence>
-
-          {/* Unified Companion Cluster: omitted completely in No avatar mode so expanded cards claim the freed height */}
-          {!isNoAvatarMode && (
-          <div className="w-full flex flex-col items-center justify-start shrink-0 relative z-20">
-            {/* 1. Top layout spacer anchoring Nova at a stable vertical position across all states */}
-            <div
-              aria-hidden="true"
-              style={{
-                height: frameSize.height < 700 ? '34px' : '145px',
-              }}
-              className="w-full shrink-0 pointer-events-none"
-            />
-
-            {/* 2. Nova Avatar Layout Anchor / Spacer (Single persistent Avatar is rendered in today-unified-avatar-container) */}
-            <div
-              ref={homeAvatarRef}
-              aria-hidden="true"
-              style={{
-                width: frameSize.height < 700 ? '204px' : '248px',
-                height: frameSize.height < 700 ? '204px' : '248px',
-              }}
-              className="relative flex items-center justify-center shrink-0 pointer-events-none opacity-0 select-none"
-            />
-
-            {/* 3. Below Nova: Content-sized container (16px below Nova visible bottom on normal screen, 12px on 375x667 short screen) */}
-            <div
-              id="today-companion-text-group"
-              aria-hidden={isPlanCardOpen}
-              style={{
-                marginTop: '-5px',
-                height: companionGroupHeight !== null ? `${companionGroupHeight}px` : 'auto',
-                opacity: isPlanCardOpen ? 0 : 1,
-                transition: shouldReduceMotion
-                  ? 'none'
-                  : 'height 240ms ease-in-out, opacity 200ms ease-out',
-                pointerEvents: isPlanCardOpen ? 'none' : 'auto',
-                overflow: 'visible',
-              }}
-              className={`w-full flex flex-col items-center justify-start shrink-0 select-none ${
-                isPlanCardOpen ? 'scale-95 pointer-events-none' : 'scale-100 pointer-events-auto'
-              }`}
-            >
+          {/* Today 3-Card Combo Suggestion Carousel */}
+          <div
+            id="expanded-plan-card"
+            data-no-avatar-layout="true"
+            className="flex-1 min-h-0 w-full z-30 flex flex-col items-center justify-center pointer-events-none"
+          >
+            <div className="relative w-full shrink-0">
+              {/* Carousel Track: 1:1 Horizontal Drag + Vertical Scroll Passthrough */}
               <div
-                ref={companionContentRef}
-                className="w-full flex flex-col items-center justify-start shrink-0 relative"
+                id="today-suggestion-carousel-track"
+                onPointerDown={handleCarouselPointerDown}
+                onTouchStart={handleCarouselTouchStart}
+                onClickCapture={(e) => {
+                  if (
+                    didSwipeCarouselRef.current ||
+                    performance.now() - lastCarouselSwipeTimeRef.current < 220
+                  ) {
+                    didSwipeCarouselRef.current = false;
+                    e.stopPropagation();
+                    e.preventDefault();
+                  }
+                }}
+                style={{
+                  touchAction: 'pan-y',
+                  height: `${noAvatarCardHeight}px`,
+                }}
+                className="relative w-full grid grid-cols-1 grid-rows-1 place-items-center pointer-events-none select-none shrink-0"
               >
-                <AnimatePresence mode="popLayout" initial={false}>
-                  {isRestDay || !hasAnyAcceptedOrCompleted ? (
-                    /* 1. Global Rest Day OR All suggestions unaccepted: Nova Dialog Bubble */
-                    <motion.div
-                      key="companion-nova-bubble"
-                      id="today-suggestion-bubble-container"
-                      initial={shouldReduceMotion ? { opacity: 1 } : { opacity: 0 }}
-                      animate={{
-                        opacity: 1,
-                        transition: {
-                          duration: shouldReduceMotion ? 0 : 0.15,
-                          ease: 'easeOut',
-                        },
-                      }}
-                      exit={{
-                        opacity: 0,
-                        transition: {
-                          duration: shouldReduceMotion ? 0 : 0.15,
-                          ease: 'easeOut',
-                        },
-                      }}
-                      className="w-full flex justify-center shrink-0 overflow-visible"
-                    >
-                      {/* Unified First-Entrance Group: animates body, pointer tail, and lower stack layers together from top center (50% 0%) */}
-                      <div
-                        ref={bubbleEntranceRef}
-                        id="today-bubble-entrance-group"
-                        data-bubble-entrance-phase={shouldReduceMotion ? 'done' : bubbleEntrancePhase}
-                        data-bubble-typewriter-active={
-                          !shouldReduceMotion && isBubbleTypewriterActive ? 'true' : 'false'
-                        }
-                        style={{
-                          width: 'calc(100% - 72px)',
-                          maxWidth: '360px',
-                          marginTop: frameSize.height < 700 ? '11px' : '8px',
-                          transformOrigin: '50% 0%',
-                          opacity: !shouldReduceMotion && bubbleEntrancePhase === 'waiting' ? 0 : 1,
-                          transform:
-                            shouldReduceMotion || bubbleEntrancePhase === 'done'
-                              ? undefined
-                              : bubbleEntrancePhase === 'waiting'
-                              ? 'translateY(-5px) scale(0.94)'
-                              : 'translateY(0px) scale(1)',
-                          transition:
-                            shouldReduceMotion || bubbleEntrancePhase !== 'entering'
-                              ? 'none'
-                              : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms cubic-bezier(0.22, 1, 0.36, 1)',
-                        }}
-                        className="relative flex flex-col items-center shrink-0 overflow-visible"
-                      >
-                        {/* Stack Group Wrapper: reserves bottom stack height for remaining unskipped suggestions (removed in rest / single / all-skipped) */}
-                        <div
-                          id="today-suggestion-bubble-stack"
-                          style={{
-                            width: '100%',
-                            paddingBottom:
-                              isRestDay || unskippedCardIndices.length <= 1
-                                ? '0px'
-                                : unskippedCardIndices.length === 2
-                                ? '8px'
-                                : '16px',
-                            overflow: 'visible',
-                            transform: isBubblePressed ? 'scale(0.985)' : 'scale(1)',
-                            transition: shouldReduceMotion ? 'none' : 'transform 120ms ease-out',
-                          }}
-                          className="relative flex flex-col items-center shrink-0 overflow-visible"
-                        >
-                        <div
-                          id="today-suggestion-stack-stage"
-                          style={{ overflow: 'visible' }}
-                          className="relative w-full"
-                        >
-                          {/* Layer 3 (Lowest decorative layer): shown only when >= 3 unskipped suggestions and not resting */}
-                          {!isRestDay && unskippedCardIndices.length >= 3 && (
-                            <div
-                              id="today-bubble-stack-layer-3"
-                              aria-hidden="true"
-                              style={{
-                                position: 'absolute',
-                                top: '16px',
-                                bottom: '-16px',
-                                left: '20px',
-                                right: '20px',
-                                borderRadius: '22px',
-                                background: 'rgba(255, 255, 255, 0.20)',
-                                border: '1px solid rgba(118, 109, 152, 0.12)',
-                                boxShadow: 'none',
-                                pointerEvents: 'none',
-                                zIndex: 10,
-                              }}
-                            />
-                          )}
+                {virtualSlots.map((vIdx) => {
+                  const slotCardIdx = ((vIdx % 3) + 3) % 3;
+                  const cardItem = cardsState[slotCardIdx];
+                  const cardPlan = cardItem.plan;
+                  const cardState = cardItem.planState;
 
-                          {/* Layer 2 (Middle decorative layer): shown only when >= 2 unskipped suggestions and not resting */}
-                          {!isRestDay && unskippedCardIndices.length >= 2 && (
-                            <div
-                              id="today-bubble-stack-layer-2"
-                              aria-hidden="true"
-                              style={{
-                                position: 'absolute',
-                                top: '8px',
-                                bottom: '-8px',
-                                left: '10px',
-                                right: '10px',
-                                borderRadius: '24px',
-                                background: 'rgba(255, 255, 255, 0.32)',
-                                border: '1px solid rgba(118, 109, 152, 0.12)',
-                                boxShadow: 'none',
-                                pointerEvents: 'none',
-                                zIndex: 20,
-                              }}
-                            />
-                          )}
+                  const isCenterCard = vIdx === activeVirtualIndex;
+                  const isSideNeighbor = Math.abs(vIdx - activeVirtualIndex) === 1;
 
-                          {/* Layer 1 (Main interactive bubble): top layer, radius 26px, padding 14px 18px 16px, fill rgba(255,255,255,0.48), border 1px solid rgba(255,255,255,0.85), blur 16px, shadow 0 6px 20px rgba(70,60,100,0.045) */}
-                          <button
-                            id="today-top-suggestion-btn"
-                            type="button"
-                            onPointerDown={handleBubblePointerDown}
-                            onPointerUp={() => setIsBubblePressed(false)}
-                            onPointerCancel={() => setIsBubblePressed(false)}
-                            onPointerLeave={() => {
-                              if (!isDraggingBubble) setIsBubblePressed(false);
-                            }}
-                            onTouchStart={handleBubbleTouchStart}
-                            onTouchEnd={() => setIsBubblePressed(false)}
-                            onTouchCancel={() => setIsBubblePressed(false)}
-                            onWheel={handleBubbleWheel}
-                            onClick={(e) => {
-                              setIsBubblePressed(false);
-                              if (
-                                didSwipeBubbleRef.current ||
-                                performance.now() - lastBubbleSwipeTimeRef.current < 260
-                              ) {
-                                didSwipeBubbleRef.current = false;
-                                e.preventDefault();
-                                e.stopPropagation();
-                                return;
-                              }
-                              finishInitialBubbleEntranceImmediately();
-                              if (
-                                bubbleDisplayMode === 'suggestion' &&
-                                bubbleCardIndex !== activeCardIndex
-                              ) {
-                                centerCarouselOnCardIdx(bubbleCardIndex);
-                              } else {
-                                setIsPlanCardOpen(true);
-                              }
-                            }}
-                            aria-expanded={isPlanCardOpen}
-                            aria-label={
-                              bubbleDisplayMode === 'rest'
-                                ? REST_DAY_COPY.bubbleAriaLabel
-                                : bubbleDisplayMode === 'all-skipped'
-                                ? ALL_SKIPPED_BUBBLE_COPY.bubbleAriaLabel
-                                : `Open Nova’s suggestions: ${bubblePlan.bubblePrompt}`
-                            }
-                            style={{
-                              touchAction: 'pan-y',
-                              width: '100%',
-                              height: 'auto',
-                              paddingTop: '14px',
-                              paddingBottom: '16px',
-                              paddingLeft: '18px',
-                              paddingRight: '18px',
-                              borderRadius: '26px',
-                              background: 'rgba(255, 255, 255, 0.48)',
-                              backdropFilter: 'blur(16px)',
-                              WebkitBackdropFilter: 'blur(16px)',
-                              boxShadow: '0 6px 20px rgba(70, 60, 100, 0.045)',
-                              zIndex: 30,
-                              overflow: 'visible',
-                            }}
-                            className="genki-mobile-focus relative text-left flex flex-col justify-center cursor-pointer select-none overflow-visible"
-                          >
-                            {/* Continuous border ring with 26px top-center mask exclusion so pointer base has zero horizontal border line or seam */}
-                            <div
-                              id="today-bubble-border-ring"
-                              aria-hidden="true"
-                              style={{
-                                borderRadius: '26px',
-                                border: '1px solid rgba(255, 255, 255, 0.85)',
-                                WebkitMaskImage:
-                                  'linear-gradient(#000, #000), linear-gradient(#000, #000)',
-                                WebkitMaskSize: '100% 100%, 26px 2px',
-                                WebkitMaskPosition: '0 0, center top',
-                                WebkitMaskRepeat: 'no-repeat',
-                                WebkitMaskComposite: 'xor',
-                                maskImage:
-                                  'linear-gradient(#000, #000), linear-gradient(#000, #000)',
-                                maskSize: '100% 100%, 26px 2px',
-                                maskPosition: '0 0, center top',
-                                maskRepeat: 'no-repeat',
-                                maskComposite: 'exclude',
-                              }}
-                              className="absolute inset-0 pointer-events-none"
-                            />
+                  const dragProgress = Math.max(
+                    -1.15,
+                    Math.min(1.15, dragDeltaX / carouselStepX)
+                  );
+                  const effectiveOffset = vIdx - activeVirtualIndex + dragProgress;
+                  const absOffset = Math.abs(effectiveOffset);
 
-                            {/* Top-center pointer towards Avatar: base width 26px, height 14px, tip radius ~2px, same fill & continuous SVG stroke */}
-                            <div
-                              id="today-bubble-pointer"
-                              aria-hidden="true"
-                              style={{
-                                width: '26px',
-                                height: '14px',
-                                top: '-14px',
-                                left: '50%',
-                                transform: 'translateX(-50%)',
-                              }}
-                              className="absolute pointer-events-none"
-                            >
-                              <div
-                                style={{
-                                  width: '26px',
-                                  height: '14px',
-                                  background: 'rgba(255, 255, 255, 0.48)',
-                                  backdropFilter: 'blur(16px)',
-                                  WebkitBackdropFilter: 'blur(16px)',
-                                  clipPath:
-                                    "path('M 0 14 L 11.53 0.64 A 2 2 0 0 1 14.47 0.64 L 26 14 Z')",
-                                }}
-                              />
-                              <svg
-                                id="today-bubble-pointer-svg"
-                                width="26"
-                                height="14"
-                                viewBox="0 0 26 14"
-                                className="absolute inset-0 pointer-events-none overflow-visible"
-                              >
-                                <path
-                                  d="M 0 14 L 11.53 1.14 A 2 2 0 0 1 14.47 1.14 L 26 14"
-                                  fill="none"
-                                  stroke="rgba(255, 255, 255, 0.85)"
-                                  strokeWidth="1"
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                />
-                              </svg>
-                            </div>
+                  const translateX = effectiveOffset * carouselStepX;
+                  const translateY = Math.pow(Math.min(absOffset, 2.2), 1.05) * 15;
+                  const rotate = -effectiveOffset * 6.5;
+                  const scale = Math.max(0.82, 1 - absOffset * 0.075);
+                  const opacity =
+                    absOffset <= 1.15
+                      ? 1 - absOffset * 0.05
+                      : absOffset >= 1.85
+                      ? 0
+                      : 0.94 * (1 - (absOffset - 1.15) / 0.7);
+                  const zIndex = 30 - Math.round(absOffset * 10);
 
-                            {/* Row 1: Only "Nova" speaker label (12px, weight 500, line-height 16px, #766D98) */}
-                            <div className="w-full flex items-center">
-                              <span
-                                id="today-bubble-speaker"
-                                style={{
-                                  fontSize: '13px',
-                                  fontWeight: 500,
-                                  lineHeight: '18px',
-                                  color: '#766D98',
-                                }}
-                              >
-                                Nova
-                              </span>
-                            </div>
+                  // De-emphasize inner text/buttons on side cards so they act purely as switching cues
+                  const innerContentOpacity = Math.max(0.12, 1 - absOffset * 0.88);
 
-                            {/* Row 2 (6px below Nova): Suggestion body (16px, weight 500, line-height 23px, #393640, natural wrap, full text, no ellipsis, no right chevron padding) */}
-                            {(() => {
-                              const showTypewriterPlaceholder =
-                                !shouldReduceMotion &&
-                                (bubbleEntrancePhase === 'waiting' ||
-                                  (isBubbleTypewriterActive &&
-                                    (bubbleTypewriterTargetTextRef.current === '' ||
-                                      bubbleTypewriterTargetTextRef.current === fullBubbleText)));
-                              const visibleBubbleBodyText = showTypewriterPlaceholder
-                                ? bubbleEntrancePhase === 'waiting'
-                                  ? ''
-                                  : fullBubbleText.slice(0, bubbleTypedChars)
-                                : fullBubbleText;
+                  const isCardSkipped = Boolean(cardItem.isSkipped);
+                  const pauseOverlayMode: 'rest' | 'skipped' | null = isRestDay
+                    ? 'rest'
+                    : isCardSkipped
+                    ? 'skipped'
+                    : null;
+                  const isCardPaused = pauseOverlayMode !== null;
 
-                              return (
-                                <div
-                                  style={{
-                                    marginTop: '6px',
-                                  }}
-                                  className="relative w-full flex items-center"
-                                >
-                                  <div className="relative w-full overflow-visible">
-                                    {/* Invisible full-text sizer preserves exact multi-line height from frame 1 without height jump or Avatar shift */}
-                                    {showTypewriterPlaceholder && (
-                                      <span
-                                        id="today-bubble-suggestion-sizer"
-                                        aria-hidden="true"
-                                        style={{
-                                          fontSize: '16px',
-                                          fontWeight: 500,
-                                          lineHeight: '23px',
-                                          display: 'block',
-                                          whiteSpace: 'normal',
-                                          overflow: 'visible',
-                                          textOverflow: 'clip',
-                                          wordBreak: 'break-word',
-                                          visibility: 'hidden',
-                                          pointerEvents: 'none',
-                                        }}
-                                        className="w-full"
-                                      >
-                                        {fullBubbleText}
-                                      </span>
-                                    )}
-                                    <AnimatePresence
-                                      mode="popLayout"
-                                      initial={false}
-                                      custom={{
-                                        dir: bubbleSwipeDir,
-                                        pureFade:
-                                          bubbleDisplayMode !== 'suggestion' ||
-                                          isBubbleModeTransitioning,
-                                      }}
-                                    >
-                                      <motion.span
-                                        key={
-                                          bubbleDisplayMode === 'rest'
-                                            ? 'rest-day-bubble'
-                                            : bubbleDisplayMode === 'all-skipped'
-                                            ? 'all-skipped-bubble'
-                                            : `${bubbleCardIndex}-${bubblePlan.id}`
-                                        }
-                                        id="today-bubble-suggestion-text"
-                                        custom={{
-                                          dir: bubbleSwipeDir,
-                                          pureFade:
-                                            bubbleDisplayMode !== 'suggestion' ||
-                                            isBubbleModeTransitioning,
-                                        }}
-                                        variants={{
-                                          enter: (c: { dir: 1 | -1; pureFade: boolean }) =>
-                                            shouldReduceMotion || c.pureFade
-                                              ? { opacity: 0 }
-                                              : { opacity: 0, y: c.dir >= 0 ? 10 : -10 },
-                                          center: {
-                                            opacity: 1,
-                                            y: canRotateBubble ? bubbleDragY : 0,
-                                          },
-                                          exit: (c: { dir: 1 | -1; pureFade: boolean }) =>
-                                            shouldReduceMotion || c.pureFade
-                                              ? { opacity: 0 }
-                                              : { opacity: 0, y: c.dir >= 0 ? -10 : 10 },
-                                        }}
-                                        initial="enter"
-                                        animate="center"
-                                        exit="exit"
-                                        transition={
-                                          shouldReduceMotion
-                                            ? { duration: 0 }
-                                            : bubbleDisplayMode !== 'suggestion' ||
-                                              isBubbleModeTransitioning
-                                            ? { duration: 0.15, ease: 'easeInOut' }
-                                            : isDraggingBubble
-                                            ? { duration: 0 }
-                                            : { duration: 0.2, ease: [0.22, 1, 0.36, 1] }
-                                        }
-                                        style={{
-                                          fontSize: '16px',
-                                          fontWeight: 500,
-                                          lineHeight: '23px',
-                                          color: '#393640',
-                                          display: 'block',
-                                          whiteSpace: 'normal',
-                                          overflow: 'visible',
-                                          textOverflow: 'clip',
-                                          wordBreak: 'break-word',
-                                          ...(showTypewriterPlaceholder
-                                            ? { position: 'absolute', top: 0, left: 0, right: 0 }
-                                            : {}),
-                                        }}
-                                        className="w-full"
-                                      >
-                                        {visibleBubbleBodyText}
-                                      </motion.span>
-                                    </AnimatePresence>
-                                  </div>
-                                </div>
-                              );
-                            })()}
-                          </button>
-                        </div>
-                        </div>
-                      </div>
-                    </motion.div>
-                  ) : (
-                    /* 2. Any task in progress or completed (when not resting): Today with Nova Board */
-                    <motion.div
-                      key="companion-nova-board"
-                      initial={shouldReduceMotion ? { opacity: 1 } : { opacity: 0 }}
-                      animate={{
-                        opacity: 1,
-                        transition: {
-                          duration: shouldReduceMotion ? 0 : 0.15,
-                          ease: 'easeOut',
-                        },
-                      }}
-                      exit={{
-                        opacity: 0,
-                        transition: {
-                          duration: shouldReduceMotion ? 0 : 0.15,
-                          ease: 'easeOut',
-                        },
-                      }}
-                      className="w-full flex justify-center shrink-0"
-                    >
-                      <div
-                        id="today-with-nova-list"
-                        role="region"
-                        aria-label="Today with Nova"
-                        style={{
-                          width: 'calc(100% - 40px)',
-                          maxWidth: '360px',
-                          height: 'auto',
-                          borderRadius: '20px',
-                          background: 'rgba(255, 255, 255, 0.72)',
-                          border: '1px solid rgba(255, 255, 255, 0.80)',
-                          backdropFilter: 'blur(20px)',
-                          WebkitBackdropFilter: 'blur(20px)',
-                          boxShadow: '0 8px 24px rgba(70, 60, 100, 0.06)',
-                          padding: '16px 16px 8px 16px',
-                          overflow: 'visible',
-                        }}
-                        className="relative z-10 flex flex-col shrink-0 select-none"
-                      >
-                        {/* Board Title: "Today with Nova" (13px, 600, 18px, #655C9E, 8px spacing to list) */}
-                        <div
-                          style={{
-                            marginBottom: '8px',
-                          }}
-                          className="flex items-center shrink-0"
-                        >
-                          <span
-                            id="today-with-nova-title"
-                            style={{
-                              fontSize: '18px',
-                              fontWeight: 600,
-                              lineHeight: '24px',
-                              color: '#655C9E',
-                            }}
-                          >
-                            Today with Nova
-                          </span>
-                        </div>
-
-                        {/* 3 Shared Task Rows: min-height 48px, 3-col grid (minmax(0,1fr) auto 12px), gap 8px, py 10px */}
-                        <div className="flex flex-col shrink-0">
-                          {cardsState.map((item, idx) => {
-                            const statusLabel = item.isSkipped
-                              ? 'Skipped'
-                              : item.planState === 'completed'
-                              ? 'Done'
-                              : item.planState === 'accepted'
-                              ? 'In progress'
-                              : 'To try';
-
-                            return (
-                              <button
-                                key={item.id}
-                                id={`today-list-row-${idx}`}
-                                data-list-row-index={idx}
-                                data-list-row-status={statusLabel}
-                                type="button"
-                                onClick={() => handleSelectListRow(idx)}
-                                style={{
-                                  minHeight: '48px',
-                                  display: 'grid',
-                                  gridTemplateColumns: 'minmax(0, 1fr) auto 12px',
-                                  columnGap: '8px',
-                                  alignItems: 'center',
-                                  paddingTop: '10px',
-                                  paddingBottom: '10px',
-                                  paddingLeft: '0px',
-                                  paddingRight: '0px',
-                                  borderBottom:
-                                    idx < 2 ? '1px solid rgba(60, 60, 67, 0.07)' : 'none',
-                                  background: 'transparent',
-                                  borderRadius: '0px',
-                                }}
-                                className="genki-mobile-focus w-full text-left cursor-pointer active:opacity-75 transition-opacity shrink-0"
-                              >
-                                {/* Col 1: Task Title + Computed Combo Meta */}
-                                <span className="min-w-0 flex flex-col">
-                                  <span
-                                    data-list-row-title={idx}
-                                    style={{
-                                      fontSize: '15px',
-                                      fontWeight: 500,
-                                      lineHeight: '21px',
-                                      color: '#34323B',
-                                      display: '-webkit-box',
-                                      WebkitLineClamp: 2,
-                                      WebkitBoxOrient: 'vertical',
-                                      overflow: 'hidden',
-                                      wordBreak: 'break-word',
-                                      textDecoration: 'none',
-                                    }}
-                                  >
-                                    {item.plan.title}
-                                  </span>
-                                  {(() => {
-                                    const rowComboMeta = formatComboMetaSummary(
-                                      item.plan.activities,
-                                      item.plan.durationMinutes
-                                    );
-                                    return rowComboMeta ? (
-                                      <span className="text-[12px] leading-[16px] text-[#7A7688] tabular-nums mt-0.5 truncate">
-                                        {rowComboMeta}
-                                      </span>
-                                    ) : null;
-                                  })()}
-                                </span>
-
-                                {/* Col 2: Status (no capsule background, 11px, 500, 16px) */}
-                                {item.isSkipped ? (
-                                  <span
-                                    data-list-row-badge={idx}
-                                    style={{
-                                      fontSize: '13px',
-                                      fontWeight: 500,
-                                      lineHeight: '18px',
-                                      color: '#85818F',
-                                    }}
-                                    className="inline-flex items-center whitespace-nowrap"
-                                  >
-                                    Skipped
-                                  </span>
-                                ) : item.planState === 'completed' ? (
-                                  <span
-                                    data-list-row-badge={idx}
-                                    style={{
-                                      fontSize: '13px',
-                                      fontWeight: 500,
-                                      lineHeight: '18px',
-                                      color: '#52786A',
-                                      gap: '4px',
-                                    }}
-                                    className="inline-flex items-center whitespace-nowrap"
-                                  >
-                                    <Check
-                                      style={{
-                                        width: '10px',
-                                        height: '10px',
-                                        color: '#52786A',
-                                        flexShrink: 0,
-                                      }}
-                                      strokeWidth={2.5}
-                                      aria-hidden="true"
-                                    />
-                                    <span>Done</span>
-                                  </span>
-                                ) : item.planState === 'accepted' ? (
-                                  <span
-                                    data-list-row-badge={idx}
-                                    style={{
-                                      fontSize: '13px',
-                                      fontWeight: 500,
-                                      lineHeight: '18px',
-                                      color: '#655C9E',
-                                      gap: '4px',
-                                    }}
-                                    className="inline-flex items-center whitespace-nowrap"
-                                  >
-                                    <span
-                                      aria-hidden="true"
-                                      style={{
-                                        width: '5px',
-                                        height: '5px',
-                                        borderRadius: '9999px',
-                                        backgroundColor: '#655C9E',
-                                        flexShrink: 0,
-                                      }}
-                                    />
-                                    <span>In progress</span>
-                                  </span>
-                                ) : (
-                                  <span
-                                    data-list-row-badge={idx}
-                                    style={{
-                                      fontSize: '13px',
-                                      fontWeight: 500,
-                                      lineHeight: '18px',
-                                      color: '#85818F',
-                                    }}
-                                    className="inline-flex items-center whitespace-nowrap"
-                                  >
-                                    To try
-                                  </span>
-                                )}
-
-                                {/* Col 3: Right Chevron (12px, #AAA5B5) */}
-                                <ChevronRight
-                                  style={{
-                                    width: '12px',
-                                    height: '12px',
-                                    color: '#AAA5B5',
-                                  }}
-                                  strokeWidth={2}
-                                  aria-hidden="true"
-                                />
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-            </div>
-          </div>
-          )}
-
-          {/* 3. Floating Suggestion Card Carousel:
-              - In 3D/Static mode: positioned 8–12px below Nova's visible bottom
-              - In No avatar mode: directly occupies the freed main Today viewport height */}
-          <AnimatePresence>
-            {isExpandedCardsVisible && (
-              <motion.div
-                key="today-floating-plan-card"
-                id="expanded-plan-card"
-                data-no-avatar-layout={isNoAvatarMode ? 'true' : 'false'}
-                initial={
-                  isNoAvatarMode || shouldReduceMotion
-                    ? { opacity: 1 }
-                    : { opacity: 0, y: 24, scale: 0.96 }
-                }
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={
-                  isNoAvatarMode || shouldReduceMotion
-                    ? { opacity: 0 }
-                    : { opacity: 0, y: 16, scale: 0.96 }
-                }
-                transition={
-                  isNoAvatarMode || shouldReduceMotion
-                    ? { duration: 0.05 }
-                    : { duration: 0.32, ease: [0.32, 0.72, 0, 1] }
-                }
-                style={
-                  isNoAvatarMode
-                    ? undefined
-                    : {
-                        bottom:
-                          frameSize.height < 700
-                            ? `${Math.max(bottomBarHeight + 8, 84)}px`
-                            : `${Math.max(bottomBarHeight + 12, 88)}px`,
-                      }
-                }
-                className={
-                  isNoAvatarMode
-                    ? 'flex-1 min-h-0 w-full z-30 flex flex-col items-center justify-between pointer-events-none'
-                    : 'absolute inset-x-0 w-full z-30 flex flex-col items-center justify-end pointer-events-none'
-                }
-              >
-                {/* Carousel Track: 1:1 Horizontal Drag + Vertical Scroll Passthrough */}
-                <div
-                  id="today-suggestion-carousel-track"
-                  onPointerDown={handleCarouselPointerDown}
-                  onTouchStart={handleCarouselTouchStart}
-                  onClickCapture={(e) => {
-                    if (
-                      didSwipeCarouselRef.current ||
-                      performance.now() - lastCarouselSwipeTimeRef.current < 220
-                    ) {
-                      didSwipeCarouselRef.current = false;
-                      e.stopPropagation();
-                      e.preventDefault();
-                    }
-                  }}
-                  style={{ touchAction: 'pan-y' }}
-                  className={`relative w-full grid grid-cols-1 grid-rows-1 place-items-center pointer-events-none select-none ${
-                    isNoAvatarMode ? 'flex-1 min-h-0' : ''
-                  }`}
-                >
-                  {virtualSlots.map((vIdx) => {
-                    const slotCardIdx = ((vIdx % 3) + 3) % 3;
-                    const cardItem = cardsState[slotCardIdx];
-                    const cardPlan = cardItem.plan;
-                    const cardState = cardItem.planState;
-
-                    const isCenterCard = vIdx === activeVirtualIndex;
-                    const isSideNeighbor = Math.abs(vIdx - activeVirtualIndex) === 1;
-
-                    const dragProgress = Math.max(
-                      -1.15,
-                      Math.min(1.15, dragDeltaX / carouselStepX)
-                    );
-                    const effectiveOffset = vIdx - activeVirtualIndex + dragProgress;
-                    const absOffset = Math.abs(effectiveOffset);
-
-                    const translateX = effectiveOffset * carouselStepX;
-                    const translateY = Math.pow(Math.min(absOffset, 2.2), 1.05) * 15;
-                    const rotate = -effectiveOffset * (isNoAvatarMode ? 6.5 : 10.5);
-                    const scale = Math.max(0.82, 1 - absOffset * 0.075);
-                    const opacity =
-                      absOffset <= 1.15
-                        ? 1 - absOffset * 0.05
-                        : absOffset >= 1.85
-                        ? 0
-                        : 0.94 * (1 - (absOffset - 1.15) / 0.7);
-                    const zIndex = 30 - Math.round(absOffset * 10);
-
-                    // De-emphasize inner text/buttons and hide Close button on side cards so they act purely as switching cues
-                    const innerContentOpacity = Math.max(0.12, 1 - absOffset * 0.88);
-                    const closeBtnOpacity = Math.max(0, 1 - absOffset * 2.6);
-
-                    const cardProgress = isCenterCard ? holdProgress : 0;
-                    const isCardSkipped = Boolean(cardItem.isSkipped);
-                    const pauseOverlayMode: 'rest' | 'skipped' | null = isRestDay
-                      ? 'rest'
-                      : isCardSkipped
-                      ? 'skipped'
+                  const isPendingOldPreview =
+                    isCenterCard &&
+                    !isChatOpen &&
+                    pendingPlanUpdate?.cardId === cardItem.id;
+                  const rowDisplayPlan = isPendingOldPreview
+                    ? pendingPlanUpdate.oldPlan
+                    : cardPlan;
+                  const rowWipeAnim =
+                    isCenterCard && activeCardWipeAnim?.cardId === cardItem.id
+                      ? activeCardWipeAnim
                       : null;
-                    const isCardPaused = pauseOverlayMode !== null;
 
-                    const isPendingOldPreview =
-                      isCenterCard &&
-                      !isChatOpen &&
-                      pendingPlanUpdate?.cardId === cardItem.id;
-                    const rowDisplayPlan = isPendingOldPreview
-                      ? pendingPlanUpdate.oldPlan
-                      : cardPlan;
-                    const rowWipeAnim =
-                      isCenterCard && activeCardWipeAnim?.cardId === cardItem.id
-                        ? activeCardWipeAnim
-                        : null;
-
-                    return (
-                      <div
-                        key={vIdx}
-                        ref={isCenterCard ? planCardRef : undefined}
-                        data-card-index={slotCardIdx}
-                        data-card-active={isCenterCard ? 'true' : 'false'}
-                        data-card-offset={vIdx - activeVirtualIndex}
-                        aria-hidden={!isCenterCard && !isSideNeighbor}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (!isCenterCard && isSideNeighbor) {
-                            setActiveVirtualIndex(vIdx);
-                          }
-                        }}
-                        style={{
-                          width: `${carouselCardWidth}px`,
-                          ...(isNoAvatarMode
-                            ? { height: '100%' }
-                            : {
-                                minHeight: frameSize.height < 700 ? '172px' : '194px',
-                              }),
-                          transform: `translate3d(${translateX.toFixed(2)}px, ${translateY.toFixed(2)}px, 0) scale(${scale.toFixed(4)}) rotate(${rotate.toFixed(2)}deg)`,
-                          opacity,
-                          zIndex,
-                          transition: isDraggingCarousel
-                            ? 'none'
-                            : shouldReduceMotion
-                            ? 'transform 80ms linear, opacity 80ms linear'
-                            : 'transform 430ms cubic-bezier(0.22, 1, 0.36, 1), opacity 300ms ease-out',
-                          willChange: 'transform, opacity',
-                          isolation: 'isolate',
-                        }}
-                        className={`relative col-start-1 row-start-1 rounded-[26px] overflow-hidden today-suggestion-card border border-white/95 flex flex-col justify-between ${
-                          isNoAvatarMode ? 'h-full min-h-0' : ''
-                        } ${
-                          isCenterCard
-                            ? 'shadow-[0_14px_36px_rgba(38,38,63,0.16)] pointer-events-auto'
-                            : isSideNeighbor
-                            ? 'shadow-[0_8px_22px_rgba(38,38,63,0.08)] pointer-events-auto cursor-pointer'
-                            : 'pointer-events-none'
-                        }`}
-                      >
-                        {/* Close Card Button: hidden in No avatar mode so user cannot collapse into an empty screen */}
-                        {!isNoAvatarMode && (
-                          <button
-                            type="button"
-                            id={isCenterCard ? 'close-plan-card-btn' : undefined}
-                            tabIndex={isCenterCard ? 0 : -1}
-                            style={{
-                              opacity: closeBtnOpacity,
-                              top: '0px',
-                              right: '6px',
-                              width: '44px',
-                              height: '44px',
-                              zIndex: isCenterCard ? 40 : 20,
-                            }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (isCenterCard) {
-                                setIsPlanCardOpen(false);
-                              }
-                            }}
-                            className={`genki-mobile-control genki-mobile-icon-well absolute rounded-full flex items-center justify-center group active:scale-95 transition-transform focus-visible:outline-2 focus-visible:outline-offset-[-4px] focus-visible:outline-[#5E5BAE] ${
-                              isCenterCard ? 'cursor-pointer pointer-events-auto' : 'pointer-events-none'
-                            }`}
-                            aria-label="Close suggestion card"
-                          >
-                            <span className="w-[26px] h-[26px] rounded-full flex items-center justify-center text-[#6C6C70] group-hover:text-[#1C1C1E] bg-[#F2F2F7] group-hover:bg-[#E5E5EA] transition-colors pointer-events-none">
-                              <X className="w-3.5 h-3.5 stroke-[2.2]" />
-                            </span>
-                          </button>
-                        )}
-
-                        {isNoAvatarMode ? (
-                          /* =========================================================
-                             NO AVATAR MODE: Enlarged Full-Height Combo Routine Card
-                             1. Combo title (22/28, 650) + total duration & count (13/18) + purpose sentence
-                             2. Scrollable ordered sub-activity list (40px icon + name/hint + duration)
-                             3. Pinned bottom state action bar (Sounds good/Adjust or Done/Adjust/Not today)
-                             ========================================================= */
-                          <>
+                  return (
+                    <div
+                      key={vIdx}
+                      ref={isCenterCard ? planCardRef : undefined}
+                      data-card-index={slotCardIdx}
+                      data-card-active={isCenterCard ? 'true' : 'false'}
+                      data-card-offset={vIdx - activeVirtualIndex}
+                      aria-hidden={!isCenterCard && !isSideNeighbor}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (!isCenterCard && isSideNeighbor) {
+                          setActiveVirtualIndex(vIdx);
+                        }
+                      }}
+                      style={{
+                        width: `${carouselCardWidth}px`,
+                        height: `${noAvatarCardHeight}px`,
+                        maxHeight: `${noAvatarCardHeight}px`,
+                        transform: `translate3d(${translateX.toFixed(2)}px, ${translateY.toFixed(2)}px, 0) scale(${scale.toFixed(4)}) rotate(${rotate.toFixed(2)}deg)`,
+                        opacity,
+                        zIndex,
+                        transition: isDraggingCarousel
+                          ? 'none'
+                          : shouldReduceMotion
+                          ? 'transform 80ms linear, opacity 80ms linear'
+                          : 'transform 430ms cubic-bezier(0.22, 1, 0.36, 1), opacity 300ms ease-out',
+                        willChange: 'transform, opacity',
+                        isolation: 'isolate',
+                      }}
+                      className={`relative col-start-1 row-start-1 rounded-[26px] overflow-hidden today-suggestion-card border border-white/95 flex flex-col justify-between min-h-0 ${
+                        isCenterCard
+                          ? 'shadow-[0_14px_36px_rgba(38,38,63,0.16)] pointer-events-auto'
+                          : isSideNeighbor
+                          ? 'shadow-[0_8px_22px_rgba(38,38,63,0.08)] pointer-events-auto cursor-pointer'
+                          : 'pointer-events-none'
+                      }`}
+                    >
                             {/* 1. Card Header */}
                             <div
                               inert={isCardPaused ? true : undefined}
                               style={{ opacity: innerContentOpacity }}
                               className={`px-[20px] ${
-                                frameSize.height < 700 ? 'pt-[16px] pb-[12px]' : 'pt-[20px] pb-[16px]'
+                                frameSize.height < 700 ? 'pt-[14px] pb-[10px]' : 'pt-[18px] pb-[12px]'
                               } w-full shrink-0 ${
                                 isCenterCard && !isCardPaused ? 'pointer-events-auto' : 'pointer-events-none'
                               }`}
                             >
-                              <div className="mb-1.5 flex items-center justify-between select-none">
+                              <div className="mb-1 flex items-center justify-between select-none">
                                 <span className="text-[12.5px] leading-[16px] font-medium text-[#5E5BAE]">
-                                  {cardState === 'suggested' ? 'Today’s suggestion' : 'YOUR PLAN'}
+                                  Today’s suggestion
                                 </span>
                                 {cardState === 'completed' && (
-                                  <span className="text-[12px] leading-[16px] font-semibold text-[#5E5BAE]">
-                                    Completed
+                                  <span
+                                    data-card-completed-badge="true"
+                                    className="inline-flex items-center gap-1 text-[12.5px] leading-[16px] font-semibold text-[#5E5BAE]"
+                                  >
+                                    <Check className="w-3.5 h-3.5 stroke-[2.6]" aria-hidden="true" />
+                                    <span>Completed</span>
                                   </span>
                                 )}
                               </div>
@@ -5868,611 +4562,57 @@ export default function App() {
                                 isShortViewport={frameSize.height < 700}
                                 didSwipeCarouselRef={didSwipeCarouselRef}
                                 lastCarouselSwipeTimeRef={lastCarouselSwipeTimeRef}
-                                onOpenDetail={openDetailWithTransition}
+                                onListScroll={() => {
+                                  if (carouselDragRef.current && carouselDragRef.current.axis === null) {
+                                    carouselDragRef.current.axis = 'y';
+                                  }
+                                }}
+                                onSelectMovement={handleOpenMovementDetail}
                               />
                             </div>
 
-                            {/* 3. Pinned Bottom Action Bar */}
+                            {/* 3. Pinned Bottom Action Bar: Single Primary Start / Restart CTA */}
                             <div
                               inert={isCardPaused ? true : undefined}
                               style={{ opacity: innerContentOpacity }}
                               className={`shrink-0 w-full px-[20px] border-t border-black/[0.06] bg-white/95 ${
-                                frameSize.height < 700 ? 'pt-2.5 pb-3' : 'pt-3.5 pb-4'
+                                frameSize.height < 700 ? 'py-2.5' : 'py-3.5'
                               } ${
                                 isCenterCard && !isCardPaused ? 'pointer-events-auto' : 'pointer-events-none'
                               }`}
                             >
-                              {cardState === 'suggested' ? (
-                                <div className="grid grid-cols-2 gap-2.5">
-                                  <button
-                                    type="button"
-                                    data-card-action="sounds-good"
-                                    tabIndex={isCenterCard ? 0 : -1}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      if (isCenterCard) {
-                                        handleSoundsGood(slotCardIdx);
-                                      }
-                                    }}
-                                    className="genki-mobile-control genki-mobile-primary min-h-[44px] px-3.5 rounded-[15px] bg-[#5E5BAE] hover:bg-[#524FA0] active:bg-[#484591] active:scale-[0.98] text-white text-[13.5px] font-semibold shadow-[0_4px_14px_rgba(94,91,174,0.22)] transition-colors flex items-center justify-center text-center cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
-                                  >
-                                    Sounds good
-                                  </button>
-                                  <button
-                                    type="button"
-                                    data-card-action="adjust-initial"
-                                    tabIndex={isCenterCard ? 0 : -1}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      if (isCenterCard) {
-                                        handleInitialPlanB(slotCardIdx);
-                                      }
-                                    }}
-                                    className="genki-mobile-control genki-mobile-secondary min-h-[44px] w-full px-3.5 rounded-[15px] bg-[#F2F2F7] hover:bg-[#E5E5EA] active:scale-[0.98] text-[#1C1C1E] text-[13.5px] font-semibold transition-colors flex items-center justify-center text-center cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
-                                  >
-                                    Adjust
-                                  </button>
-                                </div>
+                              {cardState === 'completed' ? (
+                                <button
+                                  type="button"
+                                  data-card-action="restart-session"
+                                  tabIndex={isCenterCard ? 0 : -1}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (isCenterCard) {
+                                      handleStartCardSession(slotCardIdx);
+                                    }
+                                  }}
+                                  className="genki-mobile-control genki-mobile-primary w-full min-h-[48px] px-4 rounded-[15px] bg-[#5E5BAE] hover:bg-[#524FA0] active:bg-[#484591] active:scale-[0.985] text-white text-[15px] font-semibold shadow-[0_4px_14px_rgba(94,91,174,0.22)] transition-colors flex items-center justify-center text-center cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
+                                >
+                                  Restart
+                                </button>
                               ) : (
-                                <div className="flex flex-col gap-2.5">
-                                  {/* Row 1: Circular Wave Done Button + Full Untruncated Caption */}
-                                  <div className="flex items-center justify-center gap-3.5">
-                                    {(() => {
-                                      const progressVal =
-                                        cardState === 'completed'
-                                          ? 1
-                                          : Math.max(0, Math.min(1, cardProgress / 100));
-                                      const waterY = 76 * (1 - progressVal);
-                                      const ampCoef = shouldReduceMotion
-                                        ? 0
-                                        : Math.max(0, Math.min(1, progressVal / 0.12, (1 - progressVal) / 0.12));
-                                      const mainAmp = 2 * ampCoef;
-                                      const fgAmp = 1.5 * ampCoef;
-                                      const fgOpacity =
-                                        progressVal >= 1 ? 0 : 0.25 * Math.min(1, (1 - progressVal) / 0.06);
-
-                                      let mainWavePath = '';
-                                      let fgWavePath = '';
-                                      if (progressVal >= 1) {
-                                        mainWavePath = 'M 0 76 L 0 0 L 76 0 L 76 76 Z';
-                                      } else if (progressVal > 0) {
-                                        const mainPts: string[] = [];
-                                        const fgPts: string[] = [];
-                                        for (let x = 0; x <= 76; x += 2) {
-                                          const y1 =
-                                            waterY +
-                                            mainAmp *
-                                              Math.sin(((x / 56) - (waveTimeSec / 1.6)) * 2 * Math.PI);
-                                          mainPts.push(`${x} ${Math.max(0, Math.min(76, y1)).toFixed(2)}`);
-
-                                          const y2 =
-                                            waterY +
-                                            fgAmp *
-                                              Math.sin(((x / 42) + (waveTimeSec / 2.1) + 0.35) * 2 * Math.PI);
-                                          fgPts.push(`${x} ${Math.max(0, Math.min(76, y2)).toFixed(2)}`);
-                                        }
-                                        mainWavePath = `M 0 76 L ${mainPts.join(' L ')} L 76 76 Z`;
-                                        fgWavePath = `M 0 76 L ${fgPts.join(' L ')} L 76 76 Z`;
-                                      }
-
-                                      const clipId = `waveClip-noavatar-${vIdx}`;
-                                      const btnSize = frameSize.height < 700 ? 50 : 58;
-
-                                      return (
-                                        <button
-                                          type="button"
-                                          tabIndex={isCenterCard ? 0 : -1}
-                                          onMouseDown={isCenterCard ? startHold : undefined}
-                                          onMouseUp={isCenterCard ? cancelHold : undefined}
-                                          onMouseLeave={isCenterCard ? cancelHold : undefined}
-                                          onTouchStart={isCenterCard ? startHold : undefined}
-                                          onTouchEnd={isCenterCard ? cancelHold : undefined}
-                                          onTouchCancel={isCenterCard ? cancelHold : undefined}
-                                          onTouchMove={isCenterCard ? handleTouchMove : undefined}
-                                          onContextMenu={(e) => e.preventDefault()}
-                                          onKeyDown={isCenterCard ? handleDoneKeyDown : undefined}
-                                          onKeyUp={isCenterCard ? handleDoneKeyUp : undefined}
-                                          onBlur={isCenterCard ? cancelHold : undefined}
-                                          onClick={isCenterCard ? handleDoneClick : undefined}
-                                          aria-label={
-                                            cardState === 'completed'
-                                              ? 'Plan completed'
-                                              : 'Hold for 3 seconds to complete'
-                                          }
-                                          style={{
-                                            width: `${btnSize}px`,
-                                            height: `${btnSize}px`,
-                                            touchAction: 'none',
-                                            transform:
-                                              isCenterCard && isCompletedPop && !shouldReduceMotion
-                                                ? 'scale(1.04)'
-                                                : 'scale(1)',
-                                            transition: shouldReduceMotion
-                                              ? 'none'
-                                              : 'transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1)',
-                                          }}
-                                          className="genki-mobile-focus relative shrink-0 rounded-full overflow-hidden flex items-center justify-center select-none cursor-pointer bg-[#EFEDF8] border border-[rgba(100,88,177,0.14)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6558B1]"
-                                        >
-                                          <svg
-                                            width={btnSize}
-                                            height={btnSize}
-                                            viewBox="0 0 76 76"
-                                            className="absolute inset-0 w-full h-full pointer-events-none"
-                                            aria-hidden="true"
-                                          >
-                                            <defs>
-                                              <clipPath id={clipId}>
-                                                {mainWavePath ? <path d={mainWavePath} /> : <rect x="0" y="76" width="76" height="0" />}
-                                              </clipPath>
-                                            </defs>
-
-                                            {cardState !== 'completed' && (
-                                              <text
-                                                x="38"
-                                                y="38"
-                                                dominantBaseline="central"
-                                                textAnchor="middle"
-                                                fontSize="17"
-                                                fontWeight="600"
-                                                fill="#6558B1"
-                                              >
-                                                Done
-                                              </text>
-                                            )}
-
-                                            {mainWavePath && <path d={mainWavePath} fill="#6558B1" />}
-                                            {fgWavePath && fgOpacity > 0 && (
-                                              <path d={fgWavePath} fill="#8B7CC8" fillOpacity={fgOpacity} />
-                                            )}
-
-                                            {cardState !== 'completed' && mainWavePath && (
-                                              <g clipPath={`url(#${clipId})`}>
-                                                <text
-                                                  x="38"
-                                                  y="38"
-                                                  dominantBaseline="central"
-                                                  textAnchor="middle"
-                                                  fontSize="17"
-                                                  fontWeight="600"
-                                                  fill="#FFFFFF"
-                                                >
-                                                  Done
-                                                </text>
-                                              </g>
-                                            )}
-                                          </svg>
-
-                                          {cardState === 'completed' && (
-                                            <Check className="relative z-10 w-5 h-5 stroke-[2.75] text-white pointer-events-none" />
-                                          )}
-                                        </button>
-                                      );
-                                    })()}
-
-                                    <div className="min-w-0 text-left">
-                                      <div className="text-[14px] leading-[19px] font-semibold text-[#1C1C1E]">
-                                        {cardState === 'completed' ? 'Completed' : 'Hold to complete'}
-                                      </div>
-                                      <div className="text-[12px] leading-[16px] text-[#7D788D]">
-                                        {cardState === 'completed' ? 'Logged to your weekly plan' : 'Press and hold Done for 3 seconds'}
-                                      </div>
-                                    </div>
-                                  </div>
-
-                                  {/* Row 2: Side-by-Side Adjust + Not today (or Undo completion), >=44px hit height */}
-                                  <div className="grid grid-cols-2 gap-2.5 pt-1 border-t border-black/[0.05]">
-                                    {cardState === 'completed' ? (
-                                      <button
-                                        type="button"
-                                        data-card-action="undo-completion"
-                                        tabIndex={isCenterCard ? 0 : -1}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          if (isCenterCard) {
-                                            undoCardCompleted(slotCardIdx);
-                                          }
-                                        }}
-                                        className="col-span-2 genki-mobile-control genki-mobile-tertiary min-h-[44px] px-4 rounded-[12px] text-[13px] leading-[18px] font-semibold text-[#5E5BAE] hover:text-[#494692] hover:bg-[#5E5BAE]/8 transition-colors whitespace-nowrap underline underline-offset-3 cursor-pointer flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
-                                      >
-                                        Undo completion
-                                      </button>
-                                    ) : (
-                                      <>
-                                        <button
-                                          type="button"
-                                          data-card-action="adjust-accepted"
-                                          tabIndex={isCenterCard ? 0 : -1}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            if (isCenterCard) {
-                                              handleAcceptedPlanB(slotCardIdx);
-                                            }
-                                          }}
-                                          className="genki-mobile-control genki-mobile-secondary min-h-[44px] px-3 rounded-[13px] bg-[#F2F2F7] hover:bg-[#E5E5EA] text-[13px] leading-[18px] font-semibold text-[#5E5BAE] hover:text-[#494692] transition-colors whitespace-nowrap cursor-pointer active:scale-95 flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
-                                        >
-                                          Adjust
-                                        </button>
-                                        <button
-                                          type="button"
-                                          data-card-action="not-today"
-                                          tabIndex={isCenterCard ? 0 : -1}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            if (isCenterCard) {
-                                              handleNotToday(slotCardIdx);
-                                            }
-                                          }}
-                                          className="genki-mobile-control genki-mobile-tertiary min-h-[44px] px-3 rounded-[13px] text-[13px] leading-[18px] font-semibold text-[#6C6C70] hover:text-[#1C1C1E] hover:bg-black/[0.04] transition-colors whitespace-nowrap cursor-pointer active:scale-95 flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
-                                        >
-                                          Not today
-                                        </button>
-                                      </>
-                                    )}
-                                  </div>
-                                </div>
+                                <button
+                                  type="button"
+                                  data-card-action="start-session"
+                                  tabIndex={isCenterCard ? 0 : -1}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (isCenterCard) {
+                                      handleStartCardSession(slotCardIdx);
+                                    }
+                                  }}
+                                  className="genki-mobile-control genki-mobile-primary w-full min-h-[48px] px-4 rounded-[15px] bg-[#5E5BAE] hover:bg-[#524FA0] active:bg-[#484591] active:scale-[0.985] text-white text-[15px] font-semibold shadow-[0_4px_14px_rgba(94,91,174,0.22)] transition-colors flex items-center justify-center text-center cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
+                                >
+                                  Start
+                                </button>
                               )}
                             </div>
-                          </>
-                        ) : (
-                          /* =========================================================
-                             3D / STATIC AVATAR MODE: Original Compact Floating Card
-                             ========================================================= */
-                          <>
-                            {/* Top Card Header: Compacted, 20px horizontal padding, 44x44 close hit area kept clear of title & thumbnail */}
-                            <div
-                              inert={isCardPaused ? true : undefined}
-                              style={{ opacity: innerContentOpacity }}
-                              className={`px-[20px] pt-0 w-full shrink-0 ${
-                                isCenterCard && !isCardPaused ? 'pointer-events-auto' : 'pointer-events-none'
-                              }`}
-                            >
-                              <div className="h-[44px] flex items-center pr-[36px]">
-                                <div className="relative h-4 flex-1 select-none">
-                                  <span
-                                    className={`text-[13px] font-medium tracking-normal text-[#5E5BAE] absolute inset-0 transition-opacity ${
-                                      shouldReduceMotion ? 'duration-75' : 'duration-200'
-                                    } ${
-                                      cardState === 'suggested'
-                                        ? 'opacity-100'
-                                        : 'opacity-0 pointer-events-none'
-                                    }`}
-                                  >
-                                    Today’s suggestion
-                                  </span>
-                                  <span
-                                    className={`text-[13px] font-medium tracking-normal text-[#5E5BAE] absolute inset-0 transition-opacity ${
-                                      shouldReduceMotion ? 'duration-75' : 'duration-250 delay-100'
-                                    } ${
-                                      cardState !== 'suggested'
-                                        ? 'opacity-100'
-                                        : 'opacity-0 pointer-events-none'
-                                    }`}
-                                  >
-                                    YOUR PLAN
-                                  </span>
-                                </div>
-                              </div>
-
-                              {/* Title Row: Full width in suggested state; during/before Adjust wipe holds old snapshot then wipes to new */}
-                              <CardContentWipeRow
-                                displayPlan={rowDisplayPlan}
-                                wipeAnim={rowWipeAnim}
-                                shouldReduceMotion={Boolean(shouldReduceMotion)}
-                                isCenterCard={isCenterCard}
-                                cardState={cardState}
-                                isThumbnailHiddenForDetail={
-                                  isCenterCard &&
-                                  ((detailTransitionPhase === 'opening' && detailTargetRect !== null) ||
-                                    detailTransitionPhase === 'open' ||
-                                    detailTransitionPhase === 'closing')
-                                }
-                                cardContainerRef={planCardRef}
-                                cardSweepGlowRef={cardSweepGlowRef}
-                                cardThumbnailRef={cardThumbnailRef}
-                                didSwipeCarouselRef={didSwipeCarouselRef}
-                                lastCarouselSwipeTimeRef={lastCarouselSwipeTimeRef}
-                                onOpenDetail={openDetailWithTransition}
-                                onWipeComplete={handleCardWipeComplete}
-                              />
-                            </div>
-
-                            {/* Card Body Content: 20px horizontal padding */}
-                            <div
-                              ref={isCenterCard ? cardContentRef : undefined}
-                              inert={isCardPaused ? true : undefined}
-                              style={{ opacity: innerContentOpacity }}
-                              className={`px-[20px] ${
-                                cardState === 'suggested' ? 'pb-3' : 'pb-1.5'
-                              } w-full flex-1 flex flex-col justify-between ${
-                                isCenterCard && !isCardPaused ? 'pointer-events-auto' : 'pointer-events-none'
-                              }`}
-                            >
-                              {/* 2. SUGGESTED EXTRA: 10px below title -> Two-Column Content Row (minmax(0,1fr) + 80px/72px thumb, 12px gap) -> 18px gap -> 2 Buttons (>=44px) */}
-                              {cardState === 'suggested' ? (
-                                <div style={{ marginTop: '10px' }} className="flex-1 flex flex-col justify-between">
-                                  <div
-                                    style={{
-                                      display: 'grid',
-                                      gridTemplateColumns:
-                                        frameSize.width <= 375 ? 'minmax(0, 1fr) 72px' : 'minmax(0, 1fr) 80px',
-                                      columnGap: '12px',
-                                      alignItems: 'start',
-                                      minHeight: frameSize.width <= 375 ? '60px' : '64px',
-                                    }}
-                                    className="w-full"
-                                  >
-                                    <p
-                                      style={{
-                                        fontSize: '15px',
-                                        lineHeight: '22px',
-                                        display: '-webkit-box',
-                                        WebkitLineClamp: 3,
-                                        WebkitBoxOrient: 'vertical',
-                                        overflow: 'hidden',
-                                      }}
-                                      className="text-[#6C6C70] font-normal break-words m-0"
-                                    >
-                                      {cardPlan.subtitle}
-                                    </p>
-
-                                    <SuggestionMediaThumbnail
-                                      src={cardPlan.thumbnailUrl}
-                                      title={cardPlan.title}
-                                      mediaType={cardPlan.mediaType}
-                                      compact={frameSize.width <= 375}
-                                      isHiddenForTransition={
-                                        isCenterCard &&
-                                        ((detailTransitionPhase === 'opening' && detailTargetRect !== null) ||
-                                          detailTransitionPhase === 'open' ||
-                                          detailTransitionPhase === 'closing')
-                                      }
-                                      isInteractive={isCenterCard}
-                                      buttonRef={isCenterCard ? cardThumbnailRef : undefined}
-                                      didSwipeCarouselRef={didSwipeCarouselRef}
-                                      lastCarouselSwipeTimeRef={lastCarouselSwipeTimeRef}
-                                      onOpenDetail={openDetailWithTransition}
-                                    />
-                                  </div>
-
-                                  <div style={{ marginTop: '18px' }} className="grid grid-cols-2 gap-2.5">
-                                    <button
-                                      type="button"
-                                      data-card-action="sounds-good"
-                                      tabIndex={isCenterCard ? 0 : -1}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        if (isCenterCard) {
-                                          handleSoundsGood(slotCardIdx);
-                                        }
-                                      }}
-                                      className="genki-mobile-control genki-mobile-primary min-h-[44px] px-3.5 rounded-[15px] bg-[#5E5BAE] hover:bg-[#524FA0] active:bg-[#484591] active:scale-[0.98] text-white text-[13.5px] font-semibold shadow-[0_4px_14px_rgba(94,91,174,0.22)] transition-colors flex items-center justify-center text-center cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
-                                    >
-                                      Sounds good
-                                    </button>
-                                    <button
-                                      type="button"
-                                      data-card-action="adjust-initial"
-                                      tabIndex={isCenterCard ? 0 : -1}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        if (isCenterCard) {
-                                          handleInitialPlanB(slotCardIdx);
-                                        }
-                                      }}
-                                      className="genki-mobile-control genki-mobile-secondary min-h-[44px] w-full px-3.5 rounded-[15px] bg-[#F2F2F7] hover:bg-[#E5E5EA] active:scale-[0.98] text-[#1C1C1E] text-[13.5px] font-semibold transition-colors flex items-center justify-center text-center cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
-                                    >
-                                      Adjust
-                                    </button>
-                                  </div>
-                                </div>
-                              ) : (
-                                /* 3. ACCEPTED / COMPLETED EXTRA: Circular Wave Done Button + Auxiliary Operations */
-                                <div className="flex-1 flex flex-col justify-between gap-1 pt-0.5">
-                                  {/* Horizontally Centered Circular Wave Done Button + "Hold to complete" */}
-                                  <div className="flex flex-col items-center justify-center">
-                                    {(() => {
-                                      const progressVal =
-                                        cardState === 'completed'
-                                          ? 1
-                                          : Math.max(0, Math.min(1, cardProgress / 100));
-                                      const waterY = 76 * (1 - progressVal);
-                                      const ampCoef = shouldReduceMotion
-                                        ? 0
-                                        : Math.max(0, Math.min(1, progressVal / 0.12, (1 - progressVal) / 0.12));
-                                      const mainAmp = 2 * ampCoef;
-                                      const fgAmp = 1.5 * ampCoef;
-                                      const fgOpacity =
-                                        progressVal >= 1 ? 0 : 0.25 * Math.min(1, (1 - progressVal) / 0.06);
-
-                                      let mainWavePath = '';
-                                      let fgWavePath = '';
-                                      if (progressVal >= 1) {
-                                        mainWavePath = 'M 0 76 L 0 0 L 76 0 L 76 76 Z';
-                                      } else if (progressVal > 0) {
-                                        const mainPts: string[] = [];
-                                        const fgPts: string[] = [];
-                                        for (let x = 0; x <= 76; x += 2) {
-                                          const y1 =
-                                            waterY +
-                                            mainAmp *
-                                              Math.sin(((x / 56) - (waveTimeSec / 1.6)) * 2 * Math.PI);
-                                          mainPts.push(`${x} ${Math.max(0, Math.min(76, y1)).toFixed(2)}`);
-
-                                          const y2 =
-                                            waterY +
-                                            fgAmp *
-                                              Math.sin(((x / 42) + (waveTimeSec / 2.1) + 0.35) * 2 * Math.PI);
-                                          fgPts.push(`${x} ${Math.max(0, Math.min(76, y2)).toFixed(2)}`);
-                                        }
-                                        mainWavePath = `M 0 76 L ${mainPts.join(' L ')} L 76 76 Z`;
-                                        fgWavePath = `M 0 76 L ${fgPts.join(' L ')} L 76 76 Z`;
-                                      }
-
-                                      const clipId = `waveClip-${vIdx}`;
-
-                                      return (
-                                        <button
-                                          type="button"
-                                          tabIndex={isCenterCard ? 0 : -1}
-                                          onMouseDown={isCenterCard ? startHold : undefined}
-                                          onMouseUp={isCenterCard ? cancelHold : undefined}
-                                          onMouseLeave={isCenterCard ? cancelHold : undefined}
-                                          onTouchStart={isCenterCard ? startHold : undefined}
-                                          onTouchEnd={isCenterCard ? cancelHold : undefined}
-                                          onTouchCancel={isCenterCard ? cancelHold : undefined}
-                                          onTouchMove={isCenterCard ? handleTouchMove : undefined}
-                                          onContextMenu={(e) => e.preventDefault()}
-                                          onKeyDown={isCenterCard ? handleDoneKeyDown : undefined}
-                                          onKeyUp={isCenterCard ? handleDoneKeyUp : undefined}
-                                          onBlur={isCenterCard ? cancelHold : undefined}
-                                          onClick={isCenterCard ? handleDoneClick : undefined}
-                                          aria-label={
-                                            cardState === 'completed'
-                                              ? 'Plan completed'
-                                              : 'Hold for 3 seconds to complete'
-                                          }
-                                          style={{
-                                            width: '76px',
-                                            height: '76px',
-                                            touchAction: 'none',
-                                            transform:
-                                              isCenterCard && isCompletedPop && !shouldReduceMotion
-                                                ? 'scale(1.04)'
-                                                : 'scale(1)',
-                                            transition: shouldReduceMotion
-                                              ? 'none'
-                                              : 'transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1)',
-                                          }}
-                                          className="genki-mobile-focus relative rounded-full overflow-hidden flex items-center justify-center select-none cursor-pointer bg-[#EFEDF8] border border-[rgba(100,88,177,0.12)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#6558B1]"
-                                        >
-                                          <svg
-                                            width="76"
-                                            height="76"
-                                            viewBox="0 0 76 76"
-                                            className="absolute inset-0 w-full h-full pointer-events-none"
-                                            aria-hidden="true"
-                                          >
-                                            <defs>
-                                              <clipPath id={clipId}>
-                                                {mainWavePath ? <path d={mainWavePath} /> : <rect x="0" y="76" width="76" height="0" />}
-                                              </clipPath>
-                                            </defs>
-
-                                            {/* Uncovered "Done" text in #6558B1 */}
-                                            {cardState !== 'completed' && (
-                                              <text
-                                                x="38"
-                                                y="38"
-                                                dominantBaseline="central"
-                                                textAnchor="middle"
-                                                fontSize="16"
-                                                fontWeight="600"
-                                                fill="#6558B1"
-                                              >
-                                                Done
-                                              </text>
-                                            )}
-
-                                            {/* Main solid water body (#6558B1) & translucent foreground wave (#8B7CC8 @ 0.25) */}
-                                            {mainWavePath && (
-                                              <path d={mainWavePath} fill="#6558B1" />
-                                            )}
-                                            {fgWavePath && fgOpacity > 0 && (
-                                              <path d={fgWavePath} fill="#8B7CC8" fillOpacity={fgOpacity} />
-                                            )}
-
-                                            {/* White "Done" text clipped strictly to water body */}
-                                            {cardState !== 'completed' && mainWavePath && (
-                                              <g clipPath={`url(#${clipId})`}>
-                                                <text
-                                                  x="38"
-                                                  y="38"
-                                                  dominantBaseline="central"
-                                                  textAnchor="middle"
-                                                  fontSize="16"
-                                                  fontWeight="600"
-                                                  fill="#FFFFFF"
-                                                >
-                                                  Done
-                                                </text>
-                                              </g>
-                                            )}
-                                          </svg>
-
-                                          {cardState === 'completed' && (
-                                            <Check className="relative z-10 w-6 h-6 stroke-[2.75] text-white pointer-events-none" />
-                                          )}
-                                        </button>
-                                      );
-                                    })()}
-
-                                    <span
-                                      style={{ marginTop: '10px', fontSize: '12px', lineHeight: '16px' }}
-                                      className="whitespace-nowrap text-center font-normal"
-                                    >
-                                      {cardState === 'completed' ? (
-                                        <span className="text-[#6558B1] font-semibold">Completed</span>
-                                      ) : (
-                                        <span className="text-[#8B849F]">Hold to complete</span>
-                                      )}
-                                    </span>
-                                  </div>
-
-                                  {/* Bottom Section: Side-by-Side "Adjust" and "Not today" (or Undo completion), >=44px hit height */}
-                                  <div className="flex items-center justify-center gap-3 pt-0.5 border-t border-black/[0.05]">
-                                    {cardState === 'completed' ? (
-                                      <button
-                                        type="button"
-                                        data-card-action="undo-completion"
-                                        tabIndex={isCenterCard ? 0 : -1}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          if (isCenterCard) {
-                                            undoCardCompleted(slotCardIdx);
-                                          }
-                                        }}
-                                        className="genki-mobile-control genki-mobile-tertiary min-h-[44px] px-6 rounded-[12px] text-[13px] leading-[18px] font-semibold text-[#5E5BAE] hover:text-[#494692] hover:bg-[#5E5BAE]/8 transition-colors whitespace-nowrap underline underline-offset-3 cursor-pointer flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
-                                      >
-                                        Undo completion
-                                      </button>
-                                    ) : (
-                                      <>
-                                        <button
-                                          type="button"
-                                          data-card-action="adjust-accepted"
-                                          tabIndex={isCenterCard ? 0 : -1}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            if (isCenterCard) {
-                                              handleAcceptedPlanB(slotCardIdx);
-                                            }
-                                          }}
-                                          className="genki-mobile-control genki-mobile-secondary min-h-[44px] px-5 rounded-[12px] text-[13px] leading-[18px] font-semibold text-[#5E5BAE] hover:text-[#494692] hover:bg-[#5E5BAE]/8 transition-colors whitespace-nowrap cursor-pointer active:scale-95 flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
-                                        >
-                                          Adjust
-                                        </button>
-                                        <button
-                                          type="button"
-                                          data-card-action="not-today"
-                                          tabIndex={isCenterCard ? 0 : -1}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            if (isCenterCard) {
-                                              handleNotToday(slotCardIdx);
-                                            }
-                                          }}
-                                          className="genki-mobile-control genki-mobile-tertiary min-h-[44px] px-5 rounded-[12px] text-[13px] leading-[18px] font-semibold text-[#6C6C70] hover:text-[#1C1C1E] hover:bg-black/[0.04] transition-colors whitespace-nowrap cursor-pointer active:scale-95 flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
-                                        >
-                                          Not today
-                                        </button>
-                                      </>
-                                    )}
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          </>
-                        )}
 
                         {/* Full-Card Decorative Replacement Overlay: 48px light sweep + 9 scattered 4-pointed SVG sparkles */}
                         {isCenterCard && activeCardWipeAnim?.cardId === cardItem.id && !shouldReduceMotion && (
@@ -6548,10 +4688,10 @@ export default function App() {
                   })}
                 </div>
 
-                {/* Pagination Indicator Dots: Clear spacing from card bottom above and Talk to Nova below */}
+                {/* Pagination Indicator Dots anchored below the centered card */}
                 <div
                   onClick={(e) => e.stopPropagation()}
-                  className="mt-2.5 mb-0 flex items-center justify-center gap-1.5 pointer-events-auto z-30 py-0.5 px-2"
+                  className="absolute top-full left-1/2 -translate-x-1/2 mt-2.5 flex items-center justify-center gap-1.5 pointer-events-auto z-30 py-0.5 px-2"
                   role="tablist"
                   aria-label="Suggestion cards pagination"
                 >
@@ -6579,9 +4719,8 @@ export default function App() {
                     );
                   })}
                 </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
+              </div>
+            </div>
         </div>
 
         {/* 3. Main Body Content: Plan View (Merged My Plan + Memory) */}
@@ -6608,7 +4747,6 @@ export default function App() {
                 onOpenPlanNovaChat={openPlanNovaChat}
                 onOverlayChange={setIsPlanOverlayOpen}
                 onPreferencesChange={handlePreferencesChange}
-                avatarMode={avatarMode}
               />
             </React.Suspense>
           )}
@@ -6792,42 +4930,50 @@ export default function App() {
                                 className="divide-y divide-black/[0.06] border-t border-b border-black/[0.06]"
                               >
                                 {detailActivities.map((step, stepIndex) => {
-                                  const stepDurationText = formatStepDuration(step.durationSeconds);
+                                  const stepDurationText = formatStepTargetLabel(step);
                                   return (
                                     <li
                                       key={step.id}
                                       data-detail-activity-row={stepIndex}
                                       data-activity-duration-seconds={step.durationSeconds}
-                                      className="py-3 flex items-start gap-3"
+                                      className="list-none"
                                     >
-                                      <span
-                                        aria-hidden="true"
-                                        className="w-6 h-6 rounded-full bg-[#F3F1FA] text-[#5E5BAE] text-[12px] font-semibold tabular-nums flex items-center justify-center shrink-0 mt-0.5"
+                                      <button
+                                        type="button"
+                                        data-detail-action="open-movement-detail"
+                                        data-movement-id={step.movementId || step.id}
+                                        onClick={() => handleOpenMovementDetail(step)}
+                                        className="w-full py-3 flex items-start gap-3 text-left bg-transparent border-0 cursor-pointer active:opacity-75 transition-opacity focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#5E5BAE] rounded-[10px]"
                                       >
-                                        {stepIndex + 1}
-                                      </span>
-                                      <div className="flex-1 min-w-0">
-                                        <div className="flex items-baseline justify-between gap-3">
-                                          <span
-                                            data-activity-name="true"
-                                            className="text-[15px] font-semibold text-[#1C1C1E] leading-[21px] tracking-[-0.01em]"
-                                          >
-                                            {step.name}
-                                          </span>
-                                          <span
-                                            data-activity-duration="true"
-                                            className="text-[13.5px] font-semibold text-[#5E5BAE] tabular-nums shrink-0"
-                                          >
-                                            {stepDurationText}
-                                          </span>
-                                        </div>
-                                        <p
-                                          data-activity-instruction="true"
-                                          className="mt-0.5 text-[13.5px] text-[#5E5A69] leading-[19.5px]"
+                                        <span
+                                          aria-hidden="true"
+                                          className="w-6 h-6 rounded-full bg-[#F3F1FA] text-[#5E5BAE] text-[12px] font-semibold tabular-nums flex items-center justify-center shrink-0 mt-0.5"
                                         >
-                                          {step.instruction}
-                                        </p>
-                                      </div>
+                                          {stepIndex + 1}
+                                        </span>
+                                        <div className="flex-1 min-w-0">
+                                          <div className="flex items-baseline justify-between gap-3">
+                                            <span
+                                              data-activity-name="true"
+                                              className="text-[15px] font-semibold text-[#1C1C1E] leading-[21px] tracking-[-0.01em]"
+                                            >
+                                              {step.name}
+                                            </span>
+                                            <span
+                                              data-activity-duration="true"
+                                              className="text-[13.5px] font-semibold text-[#5E5BAE] tabular-nums shrink-0"
+                                            >
+                                              {stepDurationText}
+                                            </span>
+                                          </div>
+                                          <p
+                                            data-activity-instruction="true"
+                                            className="mt-0.5 text-[13.5px] text-[#5E5A69] leading-[19.5px] m-0"
+                                          >
+                                            {step.instruction}
+                                          </p>
+                                        </div>
+                                      </button>
                                     </li>
                                   );
                                 })}
@@ -6879,8 +5025,16 @@ export default function App() {
                 <div className="p-5 pb-[calc(24px+env(safe-area-inset-bottom,0px))] border-t border-black/[0.06] bg-white/95 backdrop-blur-md flex flex-col gap-2 shrink-0">
                   <button
                     type="button"
+                    data-detail-action="start-session"
+                    onClick={() => handleStartCardSession(activeCardIndex)}
+                    className="genki-mobile-control genki-mobile-primary w-full min-h-[50px] py-3 rounded-[16px] bg-[#5E5BAE] hover:bg-[#524FA0] active:bg-[#484591] text-white text-[15px] font-semibold text-center shadow-[0_4px_14px_rgba(94,91,174,0.22)] active:scale-[0.99] transition-colors cursor-pointer"
+                  >
+                    {currentCard.planState === 'completed' ? 'Restart' : 'Start'}
+                  </button>
+                  <button
+                    type="button"
                     onClick={closeDetailWithTransition}
-                    className="genki-mobile-control genki-mobile-secondary w-full py-3 rounded-[18px] bg-[#F2F2F7] hover:bg-[#E5E5EA] text-[#5E5BAE] text-[13.5px] font-semibold text-center active:scale-[0.99] transition-colors min-h-[44px] cursor-pointer"
+                    className="genki-mobile-control genki-mobile-secondary w-full py-2.5 rounded-[16px] bg-[#F2F2F7] hover:bg-[#E5E5EA] text-[#5E5BAE] text-[13.5px] font-semibold text-center active:scale-[0.99] transition-colors min-h-[44px] cursor-pointer"
                   >
                     Back to Today
                   </button>
@@ -6950,21 +5104,9 @@ export default function App() {
                   <X className="w-4 h-4 stroke-[2.2]" />
                 </button>
 
-                {/* Header: Plan edit action title + compact Nova avatar, or centered "Nova" for Today chat */}
+                {/* Header: Plan edit action title, or centered "Nova" for Today chat */}
                 {activePlanChat ? (
                   <div className="pt-4 pb-3 px-5 pr-14 border-b border-black/[0.06] flex items-center gap-2.5 shrink-0">
-                    {!isNoAvatarMode && (
-                      <div
-                        id="plan-chat-nova-avatar"
-                        className="w-8 h-8 rounded-full overflow-hidden shrink-0 bg-[#F3F0FA] flex items-center justify-center"
-                      >
-                        {isStaticAvatarMode ? (
-                          <NovaStaticImageAvatar className="w-8 h-8" />
-                        ) : (
-                          <FurryNovaStaticAvatar size={32} isListening={isTyping} className="w-8 h-8" />
-                        )}
-                      </div>
-                    )}
                     <div className="min-w-0">
                       <h3
                         id="nova-chat-header-title"
@@ -6980,24 +5122,8 @@ export default function App() {
                 ) : (
                   <div
                     id="today-chat-header"
-                    className={`relative px-5 border-b border-black/[0.06] flex items-center justify-center shrink-0 ${
-                      isNoAvatarMode ? 'pt-4 pb-3' : 'pt-14 pb-2'
-                    }`}
+                    className="relative px-5 pt-4 pb-3 border-b border-black/[0.06] flex items-center justify-center shrink-0"
                   >
-                    {isStaticAvatarMode && (
-                      <div
-                        id="today-chat-static-nova-avatar"
-                        aria-hidden="true"
-                        style={{
-                          width: `${drawerAvatarSize}px`,
-                          height: `${drawerAvatarSize}px`,
-                          top: `${-drawerAvatarSize * 0.52}px`,
-                        }}
-                        className="absolute left-1/2 -translate-x-1/2 pointer-events-none select-none flex items-center justify-center z-20"
-                      >
-                        <NovaStaticImageAvatar className="w-full h-full" />
-                      </div>
-                    )}
                     <h3 className="genki-mobile-sheet-title text-[17px] font-bold text-[#1C1C1E] tracking-tight text-center">
                       Nova
                     </h3>
@@ -7259,6 +5385,74 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {/* 7.5. Individual Movement Detail Sheet (opened by clicking any activity row) */}
+        <AnimatePresence>
+          {activeMovementDetail && (
+            <MovementDetailSheet
+              key={activeMovementDetail.movementId}
+              movement={activeMovementDetail}
+              shouldReduceMotion={Boolean(shouldReduceMotion)}
+              onClose={handleCloseMovementDetail}
+            />
+          )}
+        </AnimatePresence>
+
+        {/* 8. Full-Screen Guided Exercise Execution Runner */}
+        <AnimatePresence>
+          {activeRunnerCardIdx !== null && cardsState[activeRunnerCardIdx] && (
+            <ExerciseSessionRunner
+              key={`${cardsState[activeRunnerCardIdx].id}-${cardsState[activeRunnerCardIdx].plan.id}`}
+              cardId={cardsState[activeRunnerCardIdx].id}
+              logicalTaskId={cardsState[activeRunnerCardIdx].taskInstanceId}
+              planId={cardsState[activeRunnerCardIdx].plan.id}
+              planTitle={cardsState[activeRunnerCardIdx].plan.title}
+              activities={
+                cardsState[activeRunnerCardIdx].plan.activities &&
+                cardsState[activeRunnerCardIdx].plan.activities!.length > 0
+                  ? cardsState[activeRunnerCardIdx].plan.activities!
+                  : [
+                      {
+                        id: `${cardsState[activeRunnerCardIdx].plan.id}-default`,
+                        name: cardsState[activeRunnerCardIdx].plan.title,
+                        durationSeconds: Math.max(
+                          60,
+                          (cardsState[activeRunnerCardIdx].plan.durationMinutes ?? 5) * 60
+                        ),
+                        mode: 'timer',
+                        instruction: cardsState[activeRunnerCardIdx].plan.subtitle,
+                      },
+                    ]
+              }
+              viewportWidth={frameSize.width}
+              viewportHeight={frameSize.height}
+              shouldReduceMotion={Boolean(shouldReduceMotion)}
+              onPersistSession={handlePersistPracticeSession}
+              onClose={handleCloseRunner}
+            />
+          )}
+        </AnimatePresence>
+
+        {/* 9. Subtle Non-Blocking Today Notice ("Practice saved") */}
+        <AnimatePresence>
+          {todayNoticeMessage && activeTab === 'Today' && activeRunnerCardIdx === null && (
+            <motion.div
+              id="today-practice-saved-notice"
+              role="status"
+              aria-live="polite"
+              initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 8 }}
+              transition={{ duration: shouldReduceMotion ? 0.06 : 0.2, ease: 'easeOut' }}
+              style={{
+                bottom: `${Math.max(bottomBarHeight + 12, 88)}px`,
+              }}
+              className="absolute left-1/2 -translate-x-1/2 z-[75] px-4 py-2 rounded-full bg-[#1C1C1E]/90 text-white text-[13px] leading-[18px] font-medium shadow-[0_8px_24px_rgba(28,28,45,0.22)] whitespace-nowrap pointer-events-none"
+            >
+              {todayNoticeMessage}
+            </motion.div>
+          )}
+        </AnimatePresence>
 
       </div>
     </div>

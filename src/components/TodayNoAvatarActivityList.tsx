@@ -1,8 +1,9 @@
 import React, { useRef } from 'react';
 import {
   type PlanActivityStep,
-  formatStepDuration,
+  formatStepTargetLabel,
   inferActivityStepIconKind,
+  resolveStepMovementId,
 } from '../utils/todayComboPlans';
 import { ActivityStepIconBadge } from './ActivityStepIconBadge';
 
@@ -12,7 +13,8 @@ interface TodayNoAvatarActivityListProps {
   isShortViewport: boolean;
   didSwipeCarouselRef: React.MutableRefObject<boolean>;
   lastCarouselSwipeTimeRef: React.MutableRefObject<number>;
-  onOpenDetail: () => void;
+  onListScroll?: () => void;
+  onSelectMovement: (step: PlanActivityStep) => void;
 }
 
 export const TodayNoAvatarActivityList: React.FC<TodayNoAvatarActivityListProps> = ({
@@ -21,7 +23,8 @@ export const TodayNoAvatarActivityList: React.FC<TodayNoAvatarActivityListProps>
   isShortViewport,
   didSwipeCarouselRef,
   lastCarouselSwipeTimeRef,
-  onOpenDetail,
+  onListScroll,
+  onSelectMovement,
 }) => {
   const rowPressOriginRef = useRef<{ x: number; y: number; movedOver8px: boolean } | null>(null);
 
@@ -32,34 +35,42 @@ export const TodayNoAvatarActivityList: React.FC<TodayNoAvatarActivityListProps>
   return (
     <div
       data-no-avatar-activity-list="true"
-      style={{ touchAction: 'pan-y' }}
+      onScroll={onListScroll}
+      style={{
+        touchAction: 'pan-y',
+        WebkitOverflowScrolling: 'touch',
+      }}
       className="flex-1 min-h-0 overflow-y-auto overscroll-contain no-scrollbar px-[20px]"
     >
-      <ol className="divide-y divide-black/[0.06] border-t border-black/[0.06]">
+      <ol className="divide-y divide-black/[0.06] border-t border-black/[0.06] pb-3">
         {activities.map((step, idx) => {
           const iconKind = inferActivityStepIconKind(step);
-          const durationText = formatStepDuration(step.durationSeconds);
+          const durationText = formatStepTargetLabel(step);
+          const movementId = resolveStepMovementId(step);
 
           const rowInner = (
             <div
-              className={`w-full flex items-center gap-3 text-left ${
-                isShortViewport ? 'py-[13px]' : 'py-[15px]'
+              className={`w-full flex items-start gap-3 text-left ${
+                isShortViewport ? 'py-[11px]' : 'py-[13px]'
               }`}
             >
-              <ActivityStepIconBadge kind={iconKind} />
+              <ActivityStepIconBadge kind={iconKind} className="mt-0.5" />
 
               <div className="flex-1 min-w-0">
-                <div className="text-[15px] leading-[20px] font-semibold tracking-[-0.012em] text-[#1C1C1E] truncate">
+                <div className="text-[14.5px] leading-[20px] font-semibold tracking-[-0.012em] text-[#1C1C1E] break-words">
                   {step.name}
                 </div>
-                <p className="mt-0.5 text-[13px] leading-[18px] text-[#6E6A7C] line-clamp-2 m-0">
+                <p
+                  data-activity-step-instruction="true"
+                  className="mt-0.5 text-[13px] leading-[18px] font-normal text-[#6E6A7C] break-words m-0"
+                >
                   {step.instruction}
                 </p>
               </div>
 
               <span
                 data-activity-step-duration="true"
-                className="shrink-0 pl-1 text-[13px] leading-[18px] font-medium font-mono tabular-nums text-[#5E5BAE]"
+                className="shrink-0 min-w-[38px] text-right mt-[1px] pl-1 text-[13px] leading-[18px] font-medium font-mono tabular-nums text-[#5E5BAE]"
               >
                 {durationText}
               </span>
@@ -70,12 +81,14 @@ export const TodayNoAvatarActivityList: React.FC<TodayNoAvatarActivityListProps>
             <li
               key={step.id || `${idx}-${step.name}`}
               data-no-avatar-step-index={idx}
+              data-movement-id={movementId}
               className="list-none"
             >
               {isInteractive ? (
                 <button
                   type="button"
-                  data-card-action="open-step-detail"
+                  data-card-action="open-movement-detail"
+                  data-movement-id={movementId}
                   onPointerDown={(e) => {
                     rowPressOriginRef.current = {
                       x: e.clientX,
@@ -132,9 +145,9 @@ export const TodayNoAvatarActivityList: React.FC<TodayNoAvatarActivityListProps>
                       e.preventDefault();
                       return;
                     }
-                    onOpenDetail();
+                    onSelectMovement(step);
                   }}
-                  aria-label={`${step.name}, ${durationText}. Open routine details`}
+                  aria-label={`${step.name}, ${durationText}. View movement details`}
                   className="w-full bg-transparent border-0 p-0 m-0 cursor-pointer active:opacity-75 transition-opacity focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#5E5BAE] rounded-[12px]"
                 >
                   {rowInner}

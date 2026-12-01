@@ -14,8 +14,6 @@ export default defineConfig(() => {
     optimizeDeps: {
       entries: ['index.html'],
       include: [
-        'three',
-        'three/examples/jsm/misc/GPUComputationRenderer.js',
         'react-dom',
       ],
     },
