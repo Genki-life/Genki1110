@@ -70,7 +70,7 @@ export const TodayNoAvatarActivityList: React.FC<TodayNoAvatarActivityListProps>
 
               <span
                 data-activity-step-duration="true"
-                className="shrink-0 min-w-[38px] text-right mt-[1px] pl-1 text-[13px] leading-[18px] font-medium font-mono tabular-nums text-[#5E5BAE]"
+                className="shrink-0 min-w-[44px] text-right mt-[1px] pl-1 text-[13px] leading-[18px] font-medium tabular-nums whitespace-nowrap text-[#5E5BAE]"
               >
                 {durationText}
               </span>

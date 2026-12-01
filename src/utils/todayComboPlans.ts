@@ -48,18 +48,25 @@ export function getPlanActivityCount(activities?: readonly PlanActivityStep[]): 
   return Array.isArray(activities) ? activities.length : 0;
 }
 
+export function normalizePlannedStepSeconds(durationSeconds: number): number {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    return 60;
+  }
+  return Math.max(1, Math.round(durationSeconds / 60)) * 60;
+}
+
 export function getPlanTotalSeconds(
   activities?: readonly PlanActivityStep[],
   fallbackMinutes?: number
 ): number {
   if (Array.isArray(activities) && activities.length > 0) {
     return activities.reduce(
-      (sum, step) => sum + (Number.isFinite(step.durationSeconds) && step.durationSeconds > 0 ? Math.round(step.durationSeconds) : 0),
+      (sum, step) => sum + normalizePlannedStepSeconds(step.durationSeconds),
       0
     );
   }
   if (typeof fallbackMinutes === 'number' && Number.isFinite(fallbackMinutes) && fallbackMinutes > 0) {
-    return Math.round(fallbackMinutes * 60);
+    return Math.max(1, Math.round(fallbackMinutes)) * 60;
   }
   return 0;
 }
@@ -80,26 +87,21 @@ export function formatStepDuration(durationSeconds: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
-export function resolveStepExecutionMode(step: PlanActivityStep): ActivityExecutionMode {
-  if (step.mode === 'reps' && typeof step.targetReps === 'number' && step.targetReps > 0) {
-    return 'reps';
-  }
+export function resolveStepExecutionMode(_step: PlanActivityStep): ActivityExecutionMode {
   return 'timer';
 }
 
-export function resolveStepTargetReps(step: PlanActivityStep): number {
-  if (typeof step.targetReps === 'number' && Number.isFinite(step.targetReps) && step.targetReps > 0) {
-    return Math.round(step.targetReps);
-  }
-  return 8;
+export function resolveStepTargetReps(_step: PlanActivityStep): number {
+  return 0;
+}
+
+export function formatStepPlannedMinutesLabel(durationSeconds: number): string {
+  const minutes = Math.max(1, Math.round(normalizePlannedStepSeconds(durationSeconds) / 60));
+  return `${minutes} min`;
 }
 
 export function formatStepTargetLabel(step: PlanActivityStep): string {
-  if (resolveStepExecutionMode(step) === 'reps') {
-    const reps = resolveStepTargetReps(step);
-    return reps === 1 ? '1 rep' : `${reps} reps`;
-  }
-  return formatStepDuration(step.durationSeconds);
+  return formatStepPlannedMinutesLabel(step.durationSeconds);
 }
 
 export function formatTotalDurationLabel(
@@ -108,10 +110,7 @@ export function formatTotalDurationLabel(
 ): string {
   const totalSeconds = getPlanTotalSeconds(activities, fallbackMinutes);
   if (totalSeconds <= 0) return '';
-  if (totalSeconds < 60) {
-    return `${totalSeconds} sec`;
-  }
-  const minutes = Math.round(totalSeconds / 60);
+  const minutes = Math.max(1, Math.round(totalSeconds / 60));
   return `${minutes} min`;
 }
 
@@ -164,8 +163,6 @@ export function inferActivityStepIconKind(step: Pick<PlanActivityStep, 'id' | 'n
 
 export function resolveStepGuidanceMode(step: PlanActivityStep): ActivityGuidanceMode {
   if (step.guidance) return step.guidance;
-  const execMode = resolveStepExecutionMode(step);
-  if (execMode === 'reps') return 'beat_pulse';
   const kind = inferActivityStepIconKind(step);
   if (kind === 'breath') return 'rhythm_orb';
   if (kind === 'walk' || kind === 'cycle') return 'pocket_ambient';

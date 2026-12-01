@@ -21,9 +21,8 @@ import {
   type PlanActivityStep,
   formatStepDuration,
   inferActivityStepIconKind,
-  resolveStepExecutionMode,
+  normalizePlannedStepSeconds,
   resolveStepGuidanceMode,
-  resolveStepTargetReps,
 } from '../utils/todayComboPlans';
 import {
   type MovementDetailEntry,
@@ -60,41 +59,27 @@ export interface ExerciseSessionRunnerProps {
 
 interface StepRuntimeState {
   step: PlanActivityStep;
-  mode: 'timer' | 'reps';
   guidance: ActivityGuidanceMode;
   plannedSeconds: number;
-  plannedReps: number | null;
   extendedSeconds: number;
   activeElapsedMs: number;
   /** Preserves highest recorded elapsed ms across Previous re-practice passes */
   maxRecordedElapsedMs: number;
-  confirmedReps: number;
-  /** Preserves highest recorded reps across Previous re-practice passes */
-  maxRecordedReps: number;
   everCompleted: boolean;
   status: 'not_started' | 'partial' | 'completed' | 'skipped';
 }
 
 function buildInitialRuntimeSteps(activities: readonly PlanActivityStep[]): StepRuntimeState[] {
   return activities.map((step) => {
-    const mode = resolveStepExecutionMode(step);
     const guidance = resolveStepGuidanceMode(step);
-    const plannedSeconds =
-      Number.isFinite(step.durationSeconds) && step.durationSeconds > 0
-        ? Math.round(step.durationSeconds)
-        : 30;
-    const plannedReps = mode === 'reps' ? resolveStepTargetReps(step) : null;
+    const plannedSeconds = normalizePlannedStepSeconds(step.durationSeconds);
     return {
       step,
-      mode,
       guidance,
       plannedSeconds,
-      plannedReps,
       extendedSeconds: 0,
       activeElapsedMs: 0,
       maxRecordedElapsedMs: 0,
-      confirmedReps: 0,
-      maxRecordedReps: 0,
       everCompleted: false,
       status: 'not_started',
     };
@@ -349,7 +334,6 @@ const CircularPoseStage: React.FC<CircularPoseStageProps> = ({
 interface CircularBeatPulseStageProps {
   movement: MovementDetailEntry;
   beatIntervalSec: number;
-  lastRepTapMs: number;
   isPaused: boolean;
   shouldReduceMotion: boolean;
 }
@@ -357,14 +341,12 @@ interface CircularBeatPulseStageProps {
 const CircularBeatPulseStage: React.FC<CircularBeatPulseStageProps> = ({
   movement,
   beatIntervalSec,
-  lastRepTapMs,
   isPaused,
   shouldReduceMotion,
 }) => {
   const [pulsePhase, setPulsePhase] = useState(0);
-  const [tapFlash, setTapFlash] = useState(false);
 
-  // Rhythmic visual tempo pulse (strictly guidance — freezes on pause, never auto-increments reps)
+  // Rhythmic visual tempo pulse (pure visual guidance — freezes on pause)
   useEffect(() => {
     if (isPaused || shouldReduceMotion) return;
     let frameId = 0;
@@ -378,13 +360,6 @@ const CircularBeatPulseStage: React.FC<CircularBeatPulseStageProps> = ({
     return () => window.cancelAnimationFrame(frameId);
   }, [beatIntervalSec, isPaused, shouldReduceMotion]);
 
-  useEffect(() => {
-    if (lastRepTapMs <= 0) return;
-    setTapFlash(true);
-    const timer = window.setTimeout(() => setTapFlash(false), 200);
-    return () => window.clearTimeout(timer);
-  }, [lastRepTapMs]);
-
   const rippleScale = shouldReduceMotion ? 0.94 : 0.72 + pulsePhase * 0.28;
   const rippleOpacity = shouldReduceMotion || isPaused ? 0 : Math.max(0, (1 - pulsePhase) * 0.42);
 
@@ -393,13 +368,7 @@ const CircularBeatPulseStage: React.FC<CircularBeatPulseStageProps> = ({
       data-runner-circle-visual="beat_pulse"
       className="relative w-full h-full bg-[#F4F3F8] flex items-center justify-center overflow-hidden"
     >
-      <div
-        style={{
-          transform: tapFlash && !shouldReduceMotion ? 'scale(1.03)' : 'scale(1)',
-          transition: 'transform 160ms cubic-bezier(0.16, 1, 0.3, 1)',
-        }}
-        className="w-full h-full flex items-center justify-center"
-      >
+      <div className="w-full h-full flex items-center justify-center">
         <CircularMovementMedia
           movement={movement}
           isPaused={isPaused}
@@ -496,7 +465,6 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const [phase, setPhase] = useState<'active' | 'save_error'>('active');
   const [pendingFailedRecord, setPendingFailedRecord] = useState<PracticeSessionRecord | null>(null);
-  const [lastRepTapMs, setLastRepTapMs] = useState<number>(0);
 
   const switchedFeedbackFiredRef = useRef<Set<number>>(new Set());
   const isFinalizingRef = useRef<boolean>(false);
@@ -513,10 +481,10 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
   );
 
   // Circle diameter: ~86% of screen width, max 340px; dynamically shrinks on short screens so
-  // movement name, 48px metric, +1 rep slot, and bottom 3 controls stay 100% visible without clipping.
+  // movement name, 48px countdown, and bottom 3 controls stay 100% visible without clipping.
   const circleDiameter = useMemo(() => {
     const widthTarget = Math.min(340, Math.round(viewportWidth * 0.86));
-    const reservedVerticalChrome = isCompactViewport ? 384 : 408;
+    const reservedVerticalChrome = isCompactViewport ? 360 : 390;
     const heightTarget = Math.max(196, Math.round(viewportHeight - reservedVerticalChrome));
     return Math.max(196, Math.min(widthTarget, heightTarget));
   }, [viewportWidth, viewportHeight, isCompactViewport]);
@@ -528,24 +496,22 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
     ): PracticeSessionRecord => {
       const stepRecords: ActivityStepPracticeRecord[] = finalSteps.map((rt) => {
         const bestElapsedMs = Math.max(rt.activeElapsedMs, rt.maxRecordedElapsedMs);
-        const bestReps = Math.max(rt.confirmedReps, rt.maxRecordedReps);
         const effectiveStatus = rt.everCompleted ? 'completed' : rt.status;
+        // Exact active seconds recorded; never rounded up to a minute on early exit
         const guidedSeconds =
-          rt.mode === 'timer'
-            ? effectiveStatus === 'completed'
-              ? Math.max(rt.plannedSeconds + rt.extendedSeconds, Math.floor(bestElapsedMs / 1000))
-              : Math.floor(bestElapsedMs / 1000)
+          effectiveStatus === 'completed'
+            ? Math.max(rt.plannedSeconds + rt.extendedSeconds, Math.floor(bestElapsedMs / 1000))
             : Math.floor(bestElapsedMs / 1000);
 
         return {
           stepId: rt.step.id,
           stepName: rt.step.name,
-          mode: rt.mode,
+          mode: 'timer',
           guidance: rt.guidance,
           plannedSeconds: rt.plannedSeconds,
-          plannedReps: rt.plannedReps,
+          plannedReps: null,
           guidedSeconds,
-          confirmedReps: bestReps,
+          confirmedReps: 0,
           extendedSeconds: rt.extendedSeconds,
           status: effectiveStatus,
         };
@@ -557,7 +523,6 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
         stepRecords.every((s) => s.status === 'completed');
 
       const totalGuidedSeconds = stepRecords.reduce((acc, s) => acc + s.guidedSeconds, 0);
-      const totalConfirmedReps = stepRecords.reduce((acc, s) => acc + s.confirmedReps, 0);
 
       const outcome: PracticeSessionRecord['outcome'] = allTargetsReached
         ? 'completed'
@@ -578,7 +543,7 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
         outcome,
         allTargetsReached,
         totalGuidedSeconds,
-        totalConfirmedReps,
+        totalConfirmedReps: 0,
         steps: stepRecords,
       };
     },
@@ -668,9 +633,8 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
       const nextElapsedMs = currentRt.activeElapsedMs + deltaMs;
       const targetSeconds = currentRt.plannedSeconds + currentRt.extendedSeconds;
 
-      // Bilateral pose_loop midpoint cue ("Switch sides") while timer keeps running
+      // Bilateral pose_loop midpoint cue ("Switch sides") runs in seconds while countdown continues
       if (
-        currentRt.mode === 'timer' &&
         currentRt.step.switchSides &&
         !switchedFeedbackFiredRef.current.has(idx) &&
         nextElapsedMs >= (targetSeconds * 1000) / 2
@@ -679,7 +643,7 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
         triggerDeviceFeedback(soundEnabled, { vibrateMs: 30, speak: 'Switch sides' });
       }
 
-      if (currentRt.mode === 'timer' && nextElapsedMs >= targetSeconds * 1000) {
+      if (nextElapsedMs >= targetSeconds * 1000) {
         const finalMs = targetSeconds * 1000;
         const nextSteps = currentList.map((item, i) =>
           i === idx
@@ -725,23 +689,18 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
       return;
     }
 
-    // If resuming a step that already hit its target (e.g., user went back via Previous to re-practice),
-    // start a fresh visual pass while keeping maxRecordedElapsedMs / maxRecordedReps / everCompleted preserved.
+    // If resuming a step that already reached 0:00 (e.g., user went back via Previous to re-practice),
+    // start a fresh countdown pass while keeping maxRecordedElapsedMs / everCompleted preserved.
     if (isPaused) {
       const targetMs = (currentRt.plannedSeconds + currentRt.extendedSeconds) * 1000;
-      const timerAtEnd = currentRt.mode === 'timer' && currentRt.activeElapsedMs >= targetMs;
-      const repsAtEnd =
-        currentRt.mode === 'reps' &&
-        currentRt.plannedReps !== null &&
-        currentRt.confirmedReps >= currentRt.plannedReps;
+      const timerAtEnd = currentRt.activeElapsedMs >= targetMs;
 
-      if (timerAtEnd || repsAtEnd) {
+      if (timerAtEnd) {
         const nextSteps = stepsRef.current.map((item, i) =>
           i === idx
             ? {
                 ...item,
-                activeElapsedMs: timerAtEnd ? 0 : item.activeElapsedMs,
-                confirmedReps: repsAtEnd ? 0 : item.confirmedReps,
+                activeElapsedMs: 0,
               }
             : item
         );
@@ -754,57 +713,12 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
     }
   }, [isPaused]);
 
-  const handleAddRep = useCallback(() => {
-    if (phase !== 'active' || isExitConfirmOpen || infoMovement !== null) return;
-    setIsMoreMenuOpen(false);
-    const idx = currentIndexRef.current;
-    const currentList = stepsRef.current;
-    const currentRt = currentList[idx];
-    if (!currentRt || currentRt.mode !== 'reps') return;
-
-    const target = currentRt.plannedReps ?? 1;
-    // If paused on a completed rep step (e.g. via Previous), restart pass from 1 while preserving maxRecordedReps
-    const baseReps = currentRt.confirmedReps >= target ? 0 : currentRt.confirmedReps;
-    const nextReps = Math.min(target, baseReps + 1);
-    setLastRepTapMs(performance.now());
-    setIsPaused(false);
-    triggerDeviceFeedback(soundEnabled, { vibrateMs: 18 });
-
-    if (nextReps >= target) {
-      const nextSteps = currentList.map((item, i) =>
-        i === idx
-          ? {
-              ...item,
-              confirmedReps: nextReps,
-              maxRecordedReps: Math.max(item.maxRecordedReps, nextReps),
-              everCompleted: true,
-              status: 'completed' as const,
-            }
-          : item
-      );
-      advanceToNextOrFinish(nextSteps, idx);
-    } else {
-      const nextSteps = currentList.map((item, i) =>
-        i === idx
-          ? {
-              ...item,
-              confirmedReps: nextReps,
-              maxRecordedReps: Math.max(item.maxRecordedReps, nextReps),
-              status: item.everCompleted ? ('completed' as const) : ('partial' as const),
-            }
-          : item
-      );
-      stepsRef.current = nextSteps;
-      setSteps(nextSteps);
-    }
-  }, [advanceToNextOrFinish, infoMovement, isExitConfirmOpen, phase, soundEnabled]);
-
   const handleExtendOneMinute = useCallback(() => {
     if (phase !== 'active' || isExitConfirmOpen || infoMovement !== null) return;
     const idx = currentIndexRef.current;
     const currentList = stepsRef.current;
     const currentRt = currentList[idx];
-    if (!currentRt || currentRt.mode !== 'timer') return;
+    if (!currentRt) return;
 
     const nextSteps = currentList.map((item, i) =>
       i === idx
@@ -828,13 +742,9 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
     const prevIdx = idx - 1;
     const prevStep = stepsRef.current[prevIdx];
     setCurrentIndex(prevIdx);
-    // If previous step already reached its target, pause on arrival so user can review or tap Play to re-practice
+    // If previous step already reached 0:00, pause on arrival so user can review or tap Play to re-practice
     const prevTargetMs = (prevStep.plannedSeconds + prevStep.extendedSeconds) * 1000;
-    const prevAtTarget =
-      (prevStep.mode === 'timer' && prevStep.activeElapsedMs >= prevTargetMs) ||
-      (prevStep.mode === 'reps' &&
-        prevStep.plannedReps !== null &&
-        prevStep.confirmedReps >= prevStep.plannedReps);
+    const prevAtTarget = prevStep.activeElapsedMs >= prevTargetMs;
     setIsPaused(prevAtTarget);
     lastTickRef.current = Date.now();
   }, [infoMovement, isExitConfirmOpen, phase]);
@@ -847,7 +757,7 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
     const currentRt = currentList[idx];
     if (!currentRt) return;
 
-    // If current item has not reached its target, mark it as skipped; preserve completed status if already completed.
+    // If current item has not finished its countdown, mark it as skipped; preserve completed status if already completed.
     const nextSteps = currentList.map((item, i) => {
       if (i !== idx) return item;
       if (item.everCompleted || item.status === 'completed') {
@@ -875,7 +785,6 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
     const currentList = stepsRef.current.map((item, idx) => {
       if (idx === currentIndexRef.current && item.status === 'not_started') {
         const hasAnyActiveProgress =
-          Math.max(item.confirmedReps, item.maxRecordedReps) > 0 ||
           Math.floor(Math.max(item.activeElapsedMs, item.maxRecordedElapsedMs) / 1000) > 0;
         return hasAnyActiveProgress ? { ...item, status: 'partial' as const } : item;
       }
@@ -922,18 +831,12 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
     : 0;
   const remainingSeconds = Math.max(0, activeTotalSeconds - activeElapsedSeconds);
   const currentStepProgress = useMemo(() => {
-    if (!activeRuntime) return 0;
-    if (activeRuntime.mode === 'reps') {
-      const target = activeRuntime.plannedReps ?? 1;
-      return Math.max(0, Math.min(1, activeRuntime.confirmedReps / target));
-    }
-    if (activeTotalSeconds <= 0) return 0;
+    if (!activeRuntime || activeTotalSeconds <= 0) return 0;
     return Math.max(0, Math.min(1, activeRuntime.activeElapsedMs / (activeTotalSeconds * 1000)));
   }, [activeRuntime, activeTotalSeconds]);
 
   const isSecondSide = Boolean(
     activeRuntime?.step.switchSides &&
-      activeRuntime.mode === 'timer' &&
       activeTotalSeconds > 0 &&
       activeRuntime.activeElapsedMs >= (activeTotalSeconds * 1000) / 2
   );
@@ -955,9 +858,6 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
     ];
     if (pendingFailedRecord.totalGuidedSeconds > 0) {
       parts.push(`${formatStepDuration(pendingFailedRecord.totalGuidedSeconds)} guided`);
-    }
-    if (pendingFailedRecord.totalConfirmedReps > 0) {
-      parts.push(`${pendingFailedRecord.totalConfirmedReps} reps`);
     }
     return parts.join(' · ');
   }, [pendingFailedRecord]);
@@ -1021,7 +921,7 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
               aria-expanded={isMoreMenuOpen}
               aria-haspopup="menu"
               onClick={() => setIsMoreMenuOpen((prev) => !prev)}
-              className="w-[44px] h-[44px] rounded-full flex items-center justify-center text-[#9E9AA8] hover:text-[#1C1C1E] active:scale-95 transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
+              className="relative z-20 w-[44px] h-[44px] rounded-full flex items-center justify-center text-[#9E9AA8] hover:text-[#1C1C1E] active:scale-95 transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
             >
               <MoreHorizontal className="w-[22px] h-[22px] stroke-[2.2]" aria-hidden="true" />
             </button>
@@ -1044,18 +944,16 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
                     transition={{ duration: shouldReduceMotion ? 0.05 : 0.16, ease: 'easeOut' }}
                     className="absolute right-1 top-[46px] z-20 min-w-[204px] rounded-[16px] bg-white border border-black/[0.07] shadow-[0_12px_32px_rgba(24,22,42,0.14)] py-1.5 overflow-hidden"
                   >
-                    {activeRuntime.mode === 'timer' && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        data-runner-action="extend-minute"
-                        onClick={handleExtendOneMinute}
-                        className="w-full min-h-[44px] px-4 py-2.5 flex items-center justify-between gap-3 text-left text-[14.5px] leading-[20px] font-medium text-[#1C1C1E] hover:bg-[#F5F4FA] active:bg-[#ECEAF6] transition-colors cursor-pointer"
-                      >
-                        <span>Add 1 min</span>
-                        <Plus className="w-[16px] h-[16px] text-[#5E5BAE] stroke-[2.2]" aria-hidden="true" />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-runner-action="extend-minute"
+                      onClick={handleExtendOneMinute}
+                      className="w-full min-h-[44px] px-4 py-2.5 flex items-center justify-between gap-3 text-left text-[14.5px] leading-[20px] font-medium text-[#1C1C1E] hover:bg-[#F5F4FA] active:bg-[#ECEAF6] transition-colors cursor-pointer"
+                    >
+                      <span>Add 1 min</span>
+                      <Plus className="w-[16px] h-[16px] text-[#5E5BAE] stroke-[2.2]" aria-hidden="true" />
+                    </button>
                     <button
                       type="button"
                       role="menuitem"
@@ -1202,7 +1100,6 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
                   <CircularBeatPulseStage
                     movement={activeMovementDetail}
                     beatIntervalSec={activeRuntime.step.beatIntervalSeconds ?? 2.6}
-                    lastRepTapMs={lastRepTapMs}
                     isPaused={isEffectivelyPaused}
                     shouldReduceMotion={shouldReduceMotion}
                   />
@@ -1239,47 +1136,23 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
             </button>
           </div>
 
-          {/* 4. Primary Metric (48px monospace tabular) + Stable "+1 rep" Slot */}
+          {/* 4. Primary Countdown Timer (48px tabular m:ss) */}
           <div
             data-runner-metric-slot="true"
-            data-runner-mode={activeRuntime.mode}
+            data-runner-mode="timer"
             className={`shrink-0 w-full flex flex-col items-center justify-center ${
-              isCompactViewport ? 'mt-2' : 'mt-4'
+              isCompactViewport ? 'mt-3' : 'mt-5'
             }`}
           >
-            {activeRuntime.mode === 'timer' ? (
-              <div
-                data-runner-metric-value="true"
-                className="text-[48px] leading-[54px] font-semibold tracking-[-0.02em] tabular-nums text-[#555162]"
-              >
-                {formatStepDuration(remainingSeconds)}
-              </div>
-            ) : (
-              <div
-                data-runner-metric-value="true"
-                className="flex items-baseline justify-center"
-              >
-                <span className="text-[48px] leading-[54px] font-semibold tracking-[-0.02em] tabular-nums text-[#555162]">
-                  {activeRuntime.confirmedReps} / {activeRuntime.plannedReps ?? 8}
-                </span>
-                <span className="ml-2 text-[20px] leading-[26px] font-medium text-[#7D788C]">
-                  reps
-                </span>
-              </div>
-            )}
+            <div
+              data-runner-metric-value="true"
+              className="text-[48px] leading-[54px] font-semibold tracking-[-0.02em] tabular-nums text-[#555162]"
+            >
+              {formatStepDuration(remainingSeconds)}
+            </div>
 
-            {/* Fixed-height action sub-slot so switching timer <-> reps never shifts controls vertically */}
-            <div className="h-[46px] mt-2 flex items-center justify-center">
-              {activeRuntime.mode === 'reps' ? (
-                <button
-                  type="button"
-                  data-runner-action="add-rep"
-                  onClick={handleAddRep}
-                  className="min-h-[42px] h-[42px] px-6 rounded-full bg-[#5E5BAE] hover:bg-[#504D9D] active:scale-[0.97] text-white text-[15px] leading-[20px] font-semibold shadow-[0_6px_16px_rgba(94,91,174,0.26)] transition-all flex items-center justify-center cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
-                >
-                  +1 rep
-                </button>
-              ) : isPaused ? (
+            <div className="h-[22px] mt-1.5 flex items-center justify-center">
+              {isPaused ? (
                 <span className="text-[13px] leading-[18px] font-medium text-[#8C879B]">
                   Paused
                 </span>
