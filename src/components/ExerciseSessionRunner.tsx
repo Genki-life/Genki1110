@@ -37,6 +37,7 @@ import {
 import { toLocalDateKey } from '../utils/weeklyPlanStore';
 import { MovementDetailSheet } from './MovementDetailSheet';
 import { MovementStudioDiagram } from './MovementStudioDiagram';
+import type { RunnerDebugInitialState } from '../utils/debugScenarios';
 
 export interface ExerciseSessionRunnerProps {
   cardId: string;
@@ -47,6 +48,7 @@ export interface ExerciseSessionRunnerProps {
   viewportWidth?: number;
   viewportHeight: number;
   shouldReduceMotion: boolean;
+  debugInitialState?: RunnerDebugInitialState | null;
   /**
    * Persists the finished or ended-early session record.
    * Returns `true` when persistence succeeds (runner closes automatically),
@@ -69,10 +71,57 @@ interface StepRuntimeState {
   status: 'not_started' | 'partial' | 'completed' | 'skipped';
 }
 
-function buildInitialRuntimeSteps(activities: readonly PlanActivityStep[]): StepRuntimeState[] {
-  return activities.map((step) => {
+function buildInitialRuntimeSteps(
+  activities: readonly PlanActivityStep[],
+  debugInitialState?: RunnerDebugInitialState | null
+): StepRuntimeState[] {
+  const safeIdx = debugInitialState
+    ? Math.max(0, Math.min(activities.length - 1, debugInitialState.stepIndex))
+    : 0;
+
+  return activities.map((step, idx) => {
     const guidance = resolveStepGuidanceMode(step);
     const plannedSeconds = normalizePlannedStepSeconds(step.durationSeconds);
+
+    if (debugInitialState) {
+      if (
+        debugInitialState.initialPhase === 'save_error' ||
+        (idx < safeIdx && (debugInitialState.prefillPreviousStepsDone ?? true))
+      ) {
+        const fullMs = plannedSeconds * 1000;
+        return {
+          step,
+          guidance,
+          plannedSeconds,
+          extendedSeconds: 0,
+          activeElapsedMs: fullMs,
+          maxRecordedElapsedMs: fullMs,
+          everCompleted: true,
+          status: 'completed',
+        };
+      }
+
+      if (idx === safeIdx) {
+        let elapsedMs = 0;
+        if (typeof debugInitialState.remainingSeconds === 'number') {
+          const targetRemaining = Math.max(0, Math.min(plannedSeconds, debugInitialState.remainingSeconds));
+          elapsedMs = Math.max(0, (plannedSeconds - targetRemaining) * 1000);
+        } else if (debugInitialState.openExitConfirm) {
+          elapsedMs = Math.min(25000, Math.max(10000, Math.round(plannedSeconds * 400)));
+        }
+        return {
+          step,
+          guidance,
+          plannedSeconds,
+          extendedSeconds: 0,
+          activeElapsedMs: elapsedMs,
+          maxRecordedElapsedMs: elapsedMs,
+          everCompleted: false,
+          status: elapsedMs > 0 ? 'partial' : 'not_started',
+        };
+      }
+    }
+
     return {
       step,
       guidance,
@@ -444,30 +493,72 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
   viewportWidth = 393,
   viewportHeight,
   shouldReduceMotion,
+  debugInitialState = null,
   onPersistSession,
   onClose,
 }) => {
   const sessionIdRef = useRef<string>(createPracticeSessionId(logicalTaskId));
   const startedAtRef = useRef<string>(new Date().toISOString());
 
-  const [steps, setSteps] = useState<StepRuntimeState[]>(() => buildInitialRuntimeSteps(activities));
+  const [steps, setSteps] = useState<StepRuntimeState[]>(() =>
+    buildInitialRuntimeSteps(activities, debugInitialState)
+  );
   const stepsRef = useRef<StepRuntimeState[]>(steps);
   stepsRef.current = steps;
 
-  const [currentIndex, setCurrentIndex] = useState<number>(0);
-  const currentIndexRef = useRef<number>(0);
+  const [currentIndex, setCurrentIndex] = useState<number>(() =>
+    debugInitialState
+      ? Math.max(0, Math.min(Math.max(0, activities.length - 1), debugInitialState.stepIndex))
+      : 0
+  );
+  const currentIndexRef = useRef<number>(currentIndex);
   currentIndexRef.current = currentIndex;
 
-  const [isPaused, setIsPaused] = useState<boolean>(false);
-  const [isExitConfirmOpen, setIsExitConfirmOpen] = useState<boolean>(false);
+  const [isPaused, setIsPaused] = useState<boolean>(() => Boolean(debugInitialState?.isPaused));
+  const [isExitConfirmOpen, setIsExitConfirmOpen] = useState<boolean>(() =>
+    Boolean(debugInitialState?.openExitConfirm)
+  );
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState<boolean>(false);
   const [infoMovement, setInfoMovement] = useState<MovementDetailEntry | null>(null);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
-  const [phase, setPhase] = useState<'active' | 'save_error'>('active');
-  const [pendingFailedRecord, setPendingFailedRecord] = useState<PracticeSessionRecord | null>(null);
+  const [phase, setPhase] = useState<'active' | 'save_error'>(() =>
+    debugInitialState?.initialPhase === 'save_error' ? 'save_error' : 'active'
+  );
+  const [pendingFailedRecord, setPendingFailedRecord] = useState<PracticeSessionRecord | null>(() => {
+    if (debugInitialState?.initialPhase !== 'save_error') return null;
+    const seededSteps = buildInitialRuntimeSteps(activities, debugInitialState);
+    const now = new Date();
+    const stepRecords: ActivityStepPracticeRecord[] = seededSteps.map((rt) => ({
+      stepId: rt.step.id,
+      stepName: rt.step.name,
+      mode: 'timer',
+      guidance: rt.guidance,
+      plannedSeconds: rt.plannedSeconds,
+      plannedReps: null,
+      guidedSeconds: rt.plannedSeconds,
+      confirmedReps: 0,
+      extendedSeconds: 0,
+      status: 'completed',
+    }));
+    return {
+      sessionId: sessionIdRef.current,
+      cardId,
+      logicalTaskId,
+      planId,
+      planTitle,
+      dateKey: toLocalDateKey(now),
+      startedAt: startedAtRef.current,
+      endedAt: now.toISOString(),
+      outcome: 'completed',
+      allTargetsReached: true,
+      totalGuidedSeconds: stepRecords.reduce((acc, s) => acc + s.guidedSeconds, 0),
+      totalConfirmedReps: 0,
+      steps: stepRecords,
+    };
+  });
 
   const switchedFeedbackFiredRef = useRef<Set<number>>(new Set());
-  const isFinalizingRef = useRef<boolean>(false);
+  const isFinalizingRef = useRef<boolean>(debugInitialState?.initialPhase === 'save_error');
   const lastTickRef = useRef<number | null>(null);
 
   const isCompactViewport = viewportHeight < 700;

@@ -6,6 +6,7 @@ import {
   X,
   ChevronLeft,
   Play,
+  RefreshCw,
 } from 'lucide-react';
 import {
   DISCOVER_ITEMS,
@@ -13,6 +14,8 @@ import {
   type DiscoverMediaType,
   type DiscoverPublisher,
 } from '../utils/discoverCatalog';
+import { DiscoverLoadingView } from './DiscoverLoadingView';
+import type { DiscoverDebugOverride } from '../utils/debugScenarios';
 
 export { DISCOVER_ITEMS };
 export type { DiscoverItem, DiscoverMediaType, DiscoverPublisher };
@@ -31,6 +34,7 @@ interface DiscoverViewProps {
   onToggleSave: (id: string) => void;
   isSavedSheetOpen: boolean;
   setIsSavedSheetOpen: (open: boolean) => void;
+  debugOverride?: DiscoverDebugOverride | null;
 }
 
 export function DiscoverView({
@@ -40,9 +44,30 @@ export function DiscoverView({
   onToggleSave,
   isSavedSheetOpen,
   setIsSavedSheetOpen,
+  debugOverride = null,
 }: DiscoverViewProps) {
   const shouldReduceMotion = useReducedMotion();
   const [detailState, setDetailState] = useState<DetailViewState | null>(null);
+  const [debugFeedStatus, setDebugFeedStatus] = useState<'ready' | 'loading' | 'empty' | 'error'>('ready');
+
+  useEffect(() => {
+    if (!debugOverride) {
+      setDebugFeedStatus('ready');
+      setDetailState(null);
+      return;
+    }
+    setDebugFeedStatus(debugOverride.feedStatus);
+    if (debugOverride.openDetailItemId) {
+      const targetItem =
+        DISCOVER_ITEMS.find((item) => item.id === debugOverride.openDetailItemId) ??
+        DISCOVER_ITEMS[0];
+      if (targetItem) {
+        setDetailState({ item: targetItem, origin: 'feed' });
+      }
+    } else {
+      setDetailState(null);
+    }
+  }, [debugOverride]);
 
   // Scroll containers & remembered scroll positions
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
@@ -297,24 +322,71 @@ export function DiscoverView({
       aria-hidden={hasOpenOverlay || undefined}
       className="flex-1 overflow-y-auto px-5 pt-[12px] pb-[calc(100px+env(safe-area-inset-bottom,0px))] flex flex-col gap-3 scrollbar-none overscroll-contain z-10 text-[#1C1C1E] font-[-apple-system,BlinkMacSystemFont,'SF_Pro_Text','Segoe_UI',sans-serif]"
     >
-      {/* Two-Column Offset Full-Bleed Feed (Aligned with Today/Plan px-5, Right column offset +16px) */}
-      <div
-        id="discover-masonry-grid"
-        className="grid grid-cols-2 gap-x-[10px] items-start w-full min-w-0"
-      >
-        <div
-          data-discover-masonry-col="left"
-          className="flex flex-col gap-[12px] min-w-0"
-        >
-          {leftColumnItems.map(renderMasonryCard)}
+      {/* Feed Body: Loading / Empty / Error (Debug test states) or Two-Column Feed */}
+      {debugFeedStatus === 'loading' ? (
+        <div data-discover-state="loading" className="-mx-5 -mt-[12px] flex-1 flex flex-col">
+          <DiscoverLoadingView />
         </div>
+      ) : debugFeedStatus === 'empty' ? (
         <div
-          data-discover-masonry-col="right"
-          className="flex flex-col gap-[12px] min-w-0 mt-[16px]"
+          data-discover-state="empty"
+          className="flex-1 min-h-[360px] flex flex-col items-center justify-center text-center px-6 py-12 gap-2"
         >
-          {rightColumnItems.map(renderMasonryCard)}
+          <div className="w-12 h-12 rounded-full bg-[#EFEBF9] text-[#5E5BAE] flex items-center justify-center mb-1">
+            <Bookmark className="w-5 h-5 stroke-[1.9]" />
+          </div>
+          <h3 className="text-[17px] leading-[23px] font-semibold text-[#1C1C1E] m-0">
+            Nothing here right now
+          </h3>
+          <p className="text-[13.5px] leading-[19px] text-[#6E6E78] max-w-[240px] m-0">
+            New movement ideas and short reads will show up here when available.
+          </p>
         </div>
-      </div>
+      ) : debugFeedStatus === 'error' ? (
+        <div
+          data-discover-state="error"
+          className="flex-1 min-h-[360px] flex flex-col items-center justify-center text-center px-6 py-12 gap-3"
+        >
+          <div className="w-12 h-12 rounded-full bg-[#F7ECEC] text-[#B84A4A] flex items-center justify-center">
+            <RefreshCw className="w-5 h-5 stroke-[2]" />
+          </div>
+          <div className="flex flex-col gap-1">
+            <h3 className="text-[17px] leading-[23px] font-semibold text-[#1C1C1E] m-0">
+              Couldn’t load Discover
+            </h3>
+            <p className="text-[13.5px] leading-[19px] text-[#6E6E78] max-w-[240px] m-0">
+              Something went wrong while fetching articles. Please try again.
+            </p>
+          </div>
+          <button
+            type="button"
+            data-discover-retry-btn="true"
+            onClick={() => setDebugFeedStatus('ready')}
+            className="mt-1 h-[42px] px-5 rounded-full bg-[#5E5BAE] hover:bg-[#504D9D] active:scale-95 text-white text-[14px] font-semibold inline-flex items-center gap-1.5 transition-all cursor-pointer"
+          >
+            <RefreshCw className="w-4 h-4 stroke-[2.1]" />
+            <span>Retry</span>
+          </button>
+        </div>
+      ) : (
+        <div
+          id="discover-masonry-grid"
+          className="grid grid-cols-2 gap-x-[10px] items-start w-full min-w-0"
+        >
+          <div
+            data-discover-masonry-col="left"
+            className="flex flex-col gap-[12px] min-w-0"
+          >
+            {leftColumnItems.map(renderMasonryCard)}
+          </div>
+          <div
+            data-discover-masonry-col="right"
+            className="flex flex-col gap-[12px] min-w-0 mt-[16px]"
+          >
+            {rightColumnItems.map(renderMasonryCard)}
+          </div>
+        </div>
+      )}
 
       {/* ============================================================ */}
       {/* SINGLE OVERLAY PORTAL: DETAIL OR SAVED SHEET (No competing backdrops) */}

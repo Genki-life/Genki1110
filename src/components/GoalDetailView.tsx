@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { Check, ChevronRight } from 'lucide-react';
 import {
   CompletedGoalNextStepChoice,
@@ -8,6 +8,8 @@ import {
   deriveCommitmentStrategyLine,
   formatGoalReviewFeelingLabel,
 } from '../utils/planDataFoundation';
+import { computeCycleRhythmModel } from '../utils/cycleRhythmModel';
+import { CycleRhythmCard } from './CycleRhythmCard';
 
 export type GoalDetailSubMode = 'overview' | 'adjust' | 'review' | 'confirm_completion';
 
@@ -25,6 +27,8 @@ interface GoalDetailViewProps {
   store: PlanFoundationStore;
   commitment: PhaseCommitmentRecord | null;
   activeHabit: ConfirmedActionStrategy | null;
+  referenceDate?: Date;
+  scrollToRhythmNonce?: number;
   onOpenAdjustInNova: (initialMode: 'strategy' | 'direction') => void;
   onOpenReviewInNova: () => void;
   onOpenNextStepInNova: (choice: CompletedGoalNextStepChoice) => void;
@@ -41,12 +45,28 @@ export function GoalDetailView({
   store,
   commitment,
   activeHabit,
+  referenceDate,
+  scrollToRhythmNonce = 0,
   onOpenAdjustInNova,
   onOpenReviewInNova,
   onOpenNextStepInNova,
 }: GoalDetailViewProps) {
+  const rhythmSectionRef = useRef<HTMLDivElement | null>(null);
   const strategyLine = useMemo(() => deriveCommitmentStrategyLine(commitment), [commitment]);
   const primaryStrategyHabit = activeHabit ?? commitment?.strategies?.[0] ?? null;
+
+  const cycleRhythmModel = useMemo(
+    () => computeCycleRhythmModel(store, commitment, referenceDate),
+    [store, commitment, referenceDate]
+  );
+
+  useEffect(() => {
+    if (!scrollToRhythmNonce) return;
+    const raf = window.requestAnimationFrame(() => {
+      rhythmSectionRef.current?.scrollIntoView({ block: 'start', behavior: 'auto' });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [scrollToRhythmNonce]);
 
   const isCompleted = commitment?.status === 'completed';
   const completedDateLabel = formatShortIsoDate(commitment?.completedAt);
@@ -77,6 +97,9 @@ export function GoalDetailView({
         data-goal-status="empty"
         className="flex flex-col gap-4 text-[15px] leading-[22px] text-[#302D3D]"
       >
+        <div ref={rhythmSectionRef}>
+          <CycleRhythmCard model={cycleRhythmModel} />
+        </div>
         <section className="rounded-[20px] bg-[#F8F6FC] border border-[rgba(74,66,98,0.08)] p-4 flex flex-col gap-3">
           <p className="text-[15px] leading-[22px] text-[#524C63]">No focus set yet.</p>
           <button
@@ -138,6 +161,14 @@ export function GoalDetailView({
           </button>
         </div>
       )}
+
+      {/* Cycle Rhythm Chart Card */}
+      <div ref={rhythmSectionRef}>
+        <CycleRhythmCard
+          model={cycleRhythmModel}
+          onAdjustPace={() => onOpenAdjustInNova('strategy')}
+        />
+      </div>
 
       {/* Goal Facts Card */}
       <section

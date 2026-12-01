@@ -106,6 +106,16 @@ export interface PhaseCommitmentRecord {
   status: PhaseCommitmentStatus;
   /** Only populated when user explicitly agreed to an observation window; NEVER fabricated */
   observationWindow?: string | null;
+  /** Optional confirmed cycle length in days (e.g. 28) */
+  cycleLengthDays?: number | null;
+  /** Optional local YYYY-MM-DD cycle start date (Day 1) */
+  cycleStartDateKey?: string | null;
+  /** Optional confirmed target sessions for the entire cycle; null/undefined displays "—" */
+  targetSessions?: number | null;
+  /** False when only an aggregate cumulative total exists without day-by-day records */
+  dailyBreakdownKnown?: boolean;
+  /** Aggregate total used ONLY when dailyBreakdownKnown === false */
+  cumulativeCompletedOverride?: number | null;
   /** ISO timestamp set ONLY when user explicitly confirms completion and persistence succeeds */
   completedAt?: string | null;
   /** Optional reflection & outside-app practice self-report from Review goal */

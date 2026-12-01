@@ -64,7 +64,7 @@ import {
   LEGACY_DIRECTION_STORAGE_KEYS,
   PLAN_REVIEW_PREVIEW_PROFILE_ID,
 } from '../utils/previewRuntime';
-import { IllustrativeRhythmGraphic } from './IllustrativeRhythmGraphic';
+import { computeCycleRhythmModel } from '../utils/cycleRhythmModel';
 import { WorkoutActivityIcon, getWorkoutDisplayLabel } from './WorkoutActivityIcon';
 import { ActivityRecordRow } from './ActivityRecordRow';
 import { YourJourneyView, type JourneyActionResult } from './YourJourneyView';
@@ -142,6 +142,10 @@ import {
   loadPreferences,
   savePreferences,
 } from '../utils/preferencesStore';
+import {
+  type PlanDebugDirective,
+  buildDebugPreferences,
+} from '../utils/debugScenarios';
 import type {
   PlanNovaChatRequest,
   PlanNovaCommitResult,
@@ -533,6 +537,8 @@ interface MyPlanViewProps {
   onOpenPlanNovaChat?: (request: PlanNovaChatRequest) => void;
   onOverlayChange?: (hasOverlay: boolean) => void;
   onPreferencesChange?: (items: PreferenceItem[]) => void;
+  isDebugMode?: boolean;
+  debugDirective?: PlanDebugDirective | null;
 }
 
 
@@ -739,7 +745,14 @@ export function MyPlanView({
   onOpenPlanNovaChat,
   onOverlayChange,
   onPreferencesChange,
+  isDebugMode = false,
+  debugDirective = null,
 }: MyPlanViewProps) {
+  const [debugHealthConnected, setDebugHealthConnected] = useState<boolean>(false);
+  const [debugPreferencesDraftMode, setDebugPreferencesDraftMode] = useState<'saved' | 'unsaved' | null>(null);
+  const [debugPreferencesDraftNonce, setDebugPreferencesDraftNonce] = useState<number>(0);
+  const lastAppliedDebugNonceRef = useRef<number>(0);
+  const prevIsDebugModeRef = useRef<boolean>(isDebugMode);
   // Real device date state with automatic local midnight & background-resume sync
   const [deviceToday, setDeviceToday] = useState(getDeviceTodayState);
 
@@ -845,6 +858,7 @@ export function MyPlanView({
   const [selectedModule, setSelectedModule] = useState<SecondaryModuleType>(null);
   const [goalSheetInitialMode, setGoalSheetInitialMode] = useState<GoalDetailSubMode>('overview');
   const [goalSheetActiveMode, setGoalSheetActiveMode] = useState<GoalDetailSubMode>('overview');
+  const [goalScrollToRhythmNonce, setGoalScrollToRhythmNonce] = useState<number>(0);
   const [goalOpenedDirectlyForAdjust, setGoalOpenedDirectlyForAdjust] = useState<boolean>(false);
   const [historyReturnModule, setHistoryReturnModule] = useState<'plan' | 'journey' | 'weekly_review'>('plan');
   const planScrollRef = useRef<HTMLDivElement | null>(null);
@@ -921,6 +935,14 @@ export function MyPlanView({
     setGoalSheetInitialMode('overview');
     setGoalSheetActiveMode('overview');
     setGoalOpenedDirectlyForAdjust(false);
+    openSecondaryModule('goal', 'plan');
+  }, [openSecondaryModule]);
+
+  const openGoalAtCycleRhythm = useCallback(() => {
+    setGoalSheetInitialMode('overview');
+    setGoalSheetActiveMode('overview');
+    setGoalOpenedDirectlyForAdjust(false);
+    setGoalScrollToRhythmNonce((n) => n + 1);
     openSecondaryModule('goal', 'plan');
   }, [openSecondaryModule]);
 
@@ -1377,6 +1399,16 @@ export function MyPlanView({
     [deviceToday.year, deviceToday.month, deviceToday.day]
   );
 
+  const currentCycleModel = useMemo(
+    () =>
+      computeCycleRhythmModel(
+        effectivePlanStore,
+        hasConfirmedCommitment ? effectiveCommitment : null,
+        referenceTodayDate
+      ),
+    [effectivePlanStore, hasConfirmedCommitment, effectiveCommitment, referenceTodayDate]
+  );
+
   // Leaving or returning to the Plan tab resets the 7-day track to local today (so re-entering Plan
   // never flashes a previously selected day or full-week summary) and resets the activity detail sheet.
   const prevIsActiveForWeekRef = useRef<boolean>(isActive);
@@ -1385,15 +1417,9 @@ export function MyPlanView({
     prevIsActiveForWeekRef.current = isActive;
     if (wasActive && !isActive) {
       setSelectedTrackDateKey((prev) => (prev === deviceToday.dateStr ? prev : deviceToday.dateStr));
-    } else if (!wasActive && isActive) {
-      weekNavSeqRef.current += 1;
-      setSelectedTrackDateKey((prev) => (prev === deviceToday.dateStr ? prev : deviceToday.dateStr));
+      setSelectedModule(null);
       setWeekActivitySheet((prev) =>
-        !prev.open &&
-        prev.weekStartKey === currentWeekBounds.weekStartKey &&
-        prev.selectedDateKey === null &&
-        prev.filterTypeKey === null &&
-        !prev.expandAllTypes
+        !prev.open
           ? prev
           : {
               open: false,
@@ -1403,8 +1429,28 @@ export function MyPlanView({
               expandAllTypes: false,
             }
       );
+    } else if (!wasActive && isActive) {
+      weekNavSeqRef.current += 1;
+      if (!isDebugMode) {
+        setSelectedTrackDateKey((prev) => (prev === deviceToday.dateStr ? prev : deviceToday.dateStr));
+        setWeekActivitySheet((prev) =>
+          !prev.open &&
+          prev.weekStartKey === currentWeekBounds.weekStartKey &&
+          prev.selectedDateKey === null &&
+          prev.filterTypeKey === null &&
+          !prev.expandAllTypes
+            ? prev
+            : {
+                open: false,
+                weekStartKey: currentWeekBounds.weekStartKey,
+                selectedDateKey: null,
+                filterTypeKey: null,
+                expandAllTypes: false,
+              }
+        );
+      }
     }
-  }, [isActive, currentWeekBounds.weekStartKey, deviceToday.dateStr]);
+  }, [isActive, isDebugMode, currentWeekBounds.weekStartKey, deviceToday.dateStr]);
 
   // Follow live current week across local midnight rollover when sheet is on the previous current week
   const prevCurrentWeekKeyRef = useRef<string>(currentWeekBounds.weekStartKey);
@@ -1791,7 +1837,9 @@ export function MyPlanView({
         },
       };
       setWeeklyReviewFeedbacks(nextFeedbacks);
-      saveWeeklyReviewFeedbacks(nextFeedbacks);
+      if (!isDebugMode) {
+        saveWeeklyReviewFeedbacks(nextFeedbacks);
+      }
       return { ok: true };
     },
     [
@@ -2990,8 +3038,10 @@ export function MyPlanView({
     updater: (prev: PreferenceItem[]) => PreferenceItem[]
   ): boolean => {
     const next = updater(memoriesRef.current);
-    const saved = savePreferences(next, previewProfileId);
-    if (!saved) return false;
+    if (!isDebugMode) {
+      const saved = savePreferences(next, previewProfileId);
+      if (!saved) return false;
+    }
     memoriesRef.current = next;
     setMemories(next);
     onPreferencesChange?.(next);
@@ -3234,6 +3284,115 @@ export function MyPlanView({
       },
     });
   };
+
+  // Debug mode isolation: swap Preferences to isolated debug data on enter and restore real Preferences on exit
+  useEffect(() => {
+    const wasDebug = prevIsDebugModeRef.current;
+    prevIsDebugModeRef.current = isDebugMode;
+    if (!wasDebug && isDebugMode) {
+      const debugPrefs = buildDebugPreferences();
+      memoriesRef.current = debugPrefs;
+      setMemories(debugPrefs);
+    } else if (wasDebug && !isDebugMode) {
+      const realPrefs = loadPreferences(previewProfileId);
+      memoriesRef.current = realPrefs;
+      setMemories(realPrefs);
+      setDebugHealthConnected(false);
+      setDebugPreferencesDraftMode(null);
+      setIsPreferencesDirty(false);
+      setSelectedModule(null);
+      setWeekActivitySheet({
+        open: false,
+        weekStartKey: currentWeekBounds.weekStartKey,
+        selectedDateKey: null,
+        filterTypeKey: null,
+        expandAllTypes: false,
+      });
+      lastAppliedDebugNonceRef.current = 0;
+    }
+  }, [isDebugMode, previewProfileId, currentWeekBounds.weekStartKey]);
+
+  // Apply Debug deep-link directives directly to real Plan states/secondary sheets
+  useEffect(() => {
+    if (!isDebugMode || !debugDirective) return;
+    if (lastAppliedDebugNonceRef.current === debugDirective.nonce) return;
+    lastAppliedDebugNonceRef.current = debugDirective.nonce;
+
+    setDebugHealthConnected(Boolean(debugDirective.healthConnected));
+    setDebugPreferencesDraftMode(debugDirective.preferencesMode ?? null);
+    setDebugPreferencesDraftNonce(debugDirective.nonce);
+    setIsPreferencesDiscardModalOpen(false);
+    setActiveDayModalDate(null);
+    setIsMonthPickerOpen(false);
+    setEditingWeekTarget(null);
+
+    if (debugDirective.openWeekSheet) {
+      setSelectedModule(null);
+      const targetWeekStartKey =
+        debugDirective.weekSheetOffset === -1
+          ? shiftLocalWeekStartKey(currentWeekBounds.weekStartKey, -1)
+          : currentWeekBounds.weekStartKey;
+      setWeekActivitySheet({
+        open: true,
+        weekStartKey: targetWeekStartKey,
+        selectedDateKey: debugDirective.selectedDateKey ?? null,
+        filterTypeKey: null,
+        expandAllTypes: false,
+      });
+      return;
+    }
+
+    setWeekActivitySheet({
+      open: false,
+      weekStartKey: currentWeekBounds.weekStartKey,
+      selectedDateKey: null,
+      filterTypeKey: null,
+      expandAllTypes: false,
+    });
+
+    if (debugDirective.module === null) {
+      setSelectedModule(null);
+      return;
+    }
+
+    if (debugDirective.module === 'history') {
+      const targetDate = debugDirective.selectedDateKey ?? deviceToday.dateStr;
+      const parsed = parseLocalDateKey(targetDate);
+      if (parsed) {
+        setViewYear(parsed.getFullYear());
+        setViewMonth(parsed.getMonth());
+      }
+      setHistorySelectedDate(targetDate);
+      setHistoryReturnModule('plan');
+      setSelectedModule('history');
+      return;
+    }
+
+    if (debugDirective.module === 'weekly_review') {
+      setSelectedReviewWeekStartKey(null);
+      setSelectedModule('weekly_review');
+      return;
+    }
+
+    if (debugDirective.module === 'goal') {
+      setSelectedModule('goal');
+      if (debugDirective.scrollToGoalRhythm) {
+        setGoalScrollToRhythmNonce((n) => n + 1);
+      }
+      if (debugDirective.goalNovaAction === 'adjust') {
+        window.requestAnimationFrame(() => {
+          openAdjustGoalInNova('strategy');
+        });
+      } else if (debugDirective.goalNovaAction === 'review') {
+        window.requestAnimationFrame(() => {
+          openReviewGoalInNova();
+        });
+      }
+      return;
+    }
+
+    setSelectedModule(debugDirective.module);
+  }, [isDebugMode, debugDirective, currentWeekBounds.weekStartKey, deviceToday.dateStr]);
 
   const openGoalNextStepInNova = (choice: CompletedGoalNextStepChoice) => {
     if (!effectiveCommitment) return;
@@ -3849,7 +4008,7 @@ export function MyPlanView({
       {/* Your rhythm -> This week -> Weekly review                    */}
       {/* ============================================================ */}
       <div id="plan-unified-container" className="genki-plan-unified-container">
-        {/* 1. Your rhythm (interactive illustrative habit journey graphic) */}
+        {/* 1. Current cycle (2-column table linking to Goal cycle rhythm chart) */}
         <section
           id="plan-module-rhythm"
           aria-labelledby="plan-heading-rhythm"
@@ -3857,20 +4016,79 @@ export function MyPlanView({
         >
           <div className="genki-plan-section-header-row">
             <h2 id="plan-heading-rhythm" className="genki-plan-section-title">
-              Your rhythm
+              Current cycle
             </h2>
             <button
               type="button"
               id="plan-rhythm-view-journey-btn"
-              aria-label="View journey"
-              onClick={() => openSecondaryModule('journey')}
+              aria-label="View cycle rhythm in goal"
+              onClick={openGoalAtCycleRhythm}
               className="genki-plan-section-chevron-btn"
             >
               <ChevronRight className="w-4 h-4 stroke-[2.2]" aria-hidden="true" />
             </button>
           </div>
 
-          <IllustrativeRhythmGraphic />
+          <div
+            id="plan-current-cycle-table"
+            role="table"
+            aria-label="Current cycle summary"
+            className="mt-2.5 divide-y divide-[rgba(74,66,98,0.08)]"
+          >
+            <div role="row" className="py-2.5 flex items-center justify-between gap-3">
+              <span
+                role="rowheader"
+                className="text-[14px] leading-[20px] font-normal text-[#625B70]"
+              >
+                Cycle length
+              </span>
+              <span
+                role="cell"
+                data-current-cycle-field="cycle-length"
+                className="text-[14px] leading-[20px] font-semibold text-[#302D3D] tabular-nums text-right"
+              >
+                {currentCycleModel.cycleLengthDays !== null
+                  ? `${currentCycleModel.cycleLengthDays} days`
+                  : '—'}
+              </span>
+            </div>
+
+            <div role="row" className="py-2.5 flex items-center justify-between gap-3">
+              <span
+                role="rowheader"
+                className="text-[14px] leading-[20px] font-normal text-[#625B70]"
+              >
+                Days remaining
+              </span>
+              <span
+                role="cell"
+                data-current-cycle-field="days-remaining"
+                className="text-[14px] leading-[20px] font-semibold text-[#302D3D] tabular-nums text-right"
+              >
+                {currentCycleModel.daysRemaining !== null
+                  ? `${currentCycleModel.daysRemaining} days`
+                  : '—'}
+              </span>
+            </div>
+
+            <div role="row" className="pt-2.5 pb-0.5 flex items-center justify-between gap-3">
+              <span
+                role="rowheader"
+                className="text-[14px] leading-[20px] font-normal text-[#625B70]"
+              >
+                Target sessions
+              </span>
+              <span
+                role="cell"
+                data-current-cycle-field="target-sessions"
+                className="text-[14px] leading-[20px] font-semibold text-[#302D3D] tabular-nums text-right"
+              >
+                {currentCycleModel.targetSessions !== null
+                  ? `${currentCycleModel.targetSessions}`
+                  : '—'}
+              </span>
+            </div>
+          </div>
         </section>
 
         <div aria-hidden="true" className="genki-plan-section-divider" />
@@ -4384,6 +4602,8 @@ export function MyPlanView({
                       onCommitAll={(nextItems) => updatePreferencesState(() => nextItems)}
                       onDirtyChange={setIsPreferencesDirty}
                       scrollContainerRef={secondarySheetScrollRef}
+                      debugDraftMode={isDebugMode ? debugPreferencesDraftMode : null}
+                      debugDraftNonce={debugPreferencesDraftNonce}
                     />
                   ) : (
                   <div
@@ -4472,6 +4692,8 @@ export function MyPlanView({
                       store={effectivePlanStore}
                       commitment={hasConfirmedCommitment ? effectiveCommitment : null}
                       activeHabit={activeRhythmHabit}
+                      referenceDate={referenceTodayDate}
+                      scrollToRhythmNonce={goalScrollToRhythmNonce}
                       onOpenAdjustInNova={openAdjustGoalInNova}
                       onOpenReviewInNova={openReviewGoalInNova}
                       onOpenNextStepInNova={openGoalNextStepInNova}
@@ -4812,23 +5034,41 @@ export function MyPlanView({
                   {selectedModule === 'health' && (
                     <div
                       id="health-data-secondary-page"
+                      data-health-connected={debugHealthConnected ? 'true' : 'false'}
                       className="flex flex-col gap-4 text-[#1C1C1E]"
                     >
                       <div
-                        id="health-data-empty-state"
+                        id={debugHealthConnected ? 'health-data-connected-state' : 'health-data-empty-state'}
                         className="p-4 rounded-[24px] bg-white border border-black/[0.04] shadow-[0_2px_12px_-4px_rgba(28,28,45,0.05)] flex flex-col gap-2"
                       >
-                        <div className="flex items-center gap-2.5">
-                          <div className="w-9 h-9 rounded-[12px] bg-[#5E5BAE]/[0.08] text-[#5E5BAE] flex items-center justify-center shrink-0">
-                            <Heart className="w-4 h-4 stroke-[2]" />
+                        <div className="flex items-center justify-between gap-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div
+                              className={`w-9 h-9 rounded-[12px] flex items-center justify-center shrink-0 ${
+                                debugHealthConnected
+                                  ? 'bg-[#E9F6EE] text-[#2B8A56]'
+                                  : 'bg-[#5E5BAE]/[0.08] text-[#5E5BAE]'
+                              }`}
+                            >
+                              <Heart className="w-4 h-4 stroke-[2]" />
+                            </div>
+                            <h4 className="genki-plan-subheading text-[15px] font-semibold leading-[22px] text-[#1C1C1E]">
+                              {debugHealthConnected
+                                ? 'Apple Health connected'
+                                : 'Apple Health not connected'}
+                            </h4>
                           </div>
-                          <h4 className="genki-plan-subheading text-[15px] font-semibold leading-[22px] text-[#1C1C1E]">
-                            Apple Health not connected
-                          </h4>
+                          {debugHealthConnected && (
+                            <span className="px-2.5 py-0.5 rounded-full bg-[#E9F6EE] text-[#2B8A56] text-[12px] font-semibold shrink-0">
+                              Synced
+                            </span>
+                          )}
                         </div>
 
                         <p className="text-[13px] font-normal leading-[18px] text-[#6E6E78]">
-                          Metrics stay empty until connected.
+                          {debugHealthConnected
+                            ? 'Latest daily snapshot synced just now.'
+                            : 'Metrics stay empty until connected.'}
                         </p>
                       </div>
 
@@ -4840,6 +5080,12 @@ export function MyPlanView({
                         <div className="rounded-[24px] p-4 bg-white border border-black/[0.04] shadow-[0_2px_12px_-4px_rgba(28,28,45,0.05)] flex flex-col divide-y divide-black/[0.06]">
                           {HEALTH_METRICS_DEFINITIONS.map((metric) => {
                             const IconComponent = metric.icon;
+                            const connectedMetricValues: Record<string, string> = {
+                              rhr: '62 bpm',
+                              sleep: '7.4 hrs',
+                              energy: '420 kcal',
+                              steps: '7,840',
+                            };
                             return (
                               <div
                                 key={metric.id}
@@ -4847,7 +5093,13 @@ export function MyPlanView({
                                 className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
                               >
                                 <div className="flex items-center gap-3 min-w-0">
-                                  <div className="w-8 h-8 rounded-[10px] bg-[#F2F2F7] text-[#6E6E78] flex items-center justify-center shrink-0">
+                                  <div
+                                    className={`w-8 h-8 rounded-[10px] flex items-center justify-center shrink-0 ${
+                                      debugHealthConnected
+                                        ? 'bg-[#EFEBF9] text-[#5E5BAE]'
+                                        : 'bg-[#F2F2F7] text-[#6E6E78]'
+                                    }`}
+                                  >
                                     <IconComponent className="w-4 h-4 stroke-[2]" />
                                   </div>
                                   <div className="flex flex-col min-w-0">
@@ -4860,9 +5112,15 @@ export function MyPlanView({
                                   </div>
                                 </div>
 
-                                <span className="text-[13px] font-normal leading-[18px] text-[#6E6E78] shrink-0">
-                                  No data
-                                </span>
+                                {debugHealthConnected ? (
+                                  <span className="text-[15px] font-semibold leading-[20px] text-[#1C1C1E] tabular-nums shrink-0">
+                                    {connectedMetricValues[metric.id] ?? '—'}
+                                  </span>
+                                ) : (
+                                  <span className="text-[13px] font-normal leading-[18px] text-[#6E6E78] shrink-0">
+                                    No data
+                                  </span>
+                                )}
                               </div>
                             );
                           })}

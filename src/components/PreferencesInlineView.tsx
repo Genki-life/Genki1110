@@ -285,6 +285,8 @@ export interface PreferencesInlineViewProps {
   onCommitAll: (nextItems: PreferenceItem[]) => boolean;
   onDirtyChange?: (isDirty: boolean) => void;
   scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
+  debugDraftMode?: 'saved' | 'unsaved' | null;
+  debugDraftNonce?: number;
 }
 
 export const PreferencesInlineView: React.FC<PreferencesInlineViewProps> = ({
@@ -292,6 +294,8 @@ export const PreferencesInlineView: React.FC<PreferencesInlineViewProps> = ({
   onCommitAll,
   onDirtyChange,
   scrollContainerRef,
+  debugDraftMode = null,
+  debugDraftNonce = 0,
 }) => {
   const baseline = useMemo(() => extractCorePreferences(items), [items]);
   const pendingItems = useMemo(
@@ -309,6 +313,40 @@ export const PreferencesInlineView: React.FC<PreferencesInlineViewProps> = ({
 
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saved' | 'error'>('idle');
   const savedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!debugDraftMode) return;
+    setSaveStatus('idle');
+    if (debugDraftMode === 'unsaved') {
+      const nextMin =
+        baseline.sessionLength.mode === 'range' && baseline.sessionLength.minMinutes === 15
+          ? 5
+          : 15;
+      const nextMax =
+        baseline.sessionLength.mode === 'range' && baseline.sessionLength.maxMinutes === 25
+          ? 15
+          : 25;
+      setDraft({
+        sessionLength: { mode: 'range', minMinutes: nextMin, maxMinutes: nextMax },
+        bestTime: baseline.bestTime,
+        where: {
+          places: baseline.where.places.includes('gym')
+            ? baseline.where.places.filter((p) => p !== 'gym')
+            : [...baseline.where.places, 'gym'],
+        },
+        activities: baseline.activities,
+        pendingDecisions: {},
+      });
+    } else {
+      setDraft({
+        sessionLength: baseline.sessionLength,
+        bestTime: baseline.bestTime,
+        where: baseline.where,
+        activities: baseline.activities,
+        pendingDecisions: {},
+      });
+    }
+  }, [debugDraftMode, debugDraftNonce, baseline]);
 
   useEffect(() => {
     return () => {

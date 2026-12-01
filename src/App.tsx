@@ -94,6 +94,19 @@ import type {
   PlanNovaChatRequest,
   PlanNovaChatTextEvent,
 } from './components/PlanNovaChatWidgets';
+import { DebugLauncherDrawer } from './components/DebugLauncherDrawer';
+import {
+  DEBUG_NOVA_ATTACHMENT_IMAGE_DATA_URL,
+  type CycleDebugPreset,
+  type DiscoverDebugOverride,
+  type LocalStorageSnapshot,
+  type PlanDebugDirective,
+  type RunnerDebugInitialState,
+  buildCycleDebugStore,
+  buildDebugPlanBundle,
+  captureLocalStorageSnapshot,
+  restoreLocalStorageSnapshot,
+} from './utils/debugScenarios';
 
 let planNovaWidgetPromise: Promise<{
   default: typeof import('./components/PlanNovaChatWidgets').PlanNovaChatWidget;
@@ -1711,11 +1724,27 @@ export default function App() {
   const planStoreRef = useRef<PlanFoundationStore>(planStore);
   planStoreRef.current = planStore;
 
+  // Debug mode state & isolated persistence guard (never mutates normal user localStorage while active)
+  const [isDebugMode, setIsDebugMode] = useState<boolean>(false);
+  const isDebugModeRef = useRef<boolean>(false);
+  isDebugModeRef.current = isDebugMode;
+  const [isDebugPanelOpen, setIsDebugPanelOpen] = useState<boolean>(false);
+  const [activeDebugScenarioId, setActiveDebugScenarioId] = useState<string | null>(null);
+  const [debugRunnerInitialState, setDebugRunnerInitialState] = useState<RunnerDebugInitialState | null>(null);
+  const [debugDiscoverOverride, setDebugDiscoverOverride] = useState<DiscoverDebugOverride | null>(null);
+  const [debugPlanDirective, setDebugPlanDirective] = useState<PlanDebugDirective | null>(null);
+  const debugNonceRef = useRef<number>(1);
+
   const updatePlanStore = useCallback(
     (updater: (prev: PlanFoundationStore) => PlanFoundationStore): boolean => {
       const prev = planStoreRef.current;
       const next = updater(prev);
       if (next === prev) return true;
+      if (isDebugModeRef.current) {
+        planStoreRef.current = next;
+        setPlanStore(next);
+        return true;
+      }
       let saved = false;
       if (activePreviewProfileId) {
         if (previewSeedModuleRef.current) {
@@ -1997,9 +2026,11 @@ export default function App() {
       const card = cardIdx >= 0 ? cardsStateRef.current[cardIdx] : undefined;
       if (!card) return false;
 
-      // 1. Idempotently persist detailed per-activity practice session record
-      const practiceSaved = upsertPracticeSession(record, activePreviewProfileId);
-      if (!practiceSaved) return false;
+      // 1. Idempotently persist detailed per-activity practice session record (isolated in-memory during Debug mode)
+      if (!isDebugModeRef.current) {
+        const practiceSaved = upsertPracticeSession(record, activePreviewProfileId);
+        if (!practiceSaved) return false;
+      }
 
       const category =
         card.plan.activityCategory ?? inferActivityCategory(card.plan.id, card.plan.title);
@@ -2450,7 +2481,9 @@ export default function App() {
   const handleToggleSave = useCallback((id: string) => {
     setSavedItemIds((prev) => {
       const next = toggleSavedDiscoverId(prev, id);
-      saveSavedDiscoverIds(next);
+      if (!isDebugModeRef.current) {
+        saveSavedDiscoverIds(next);
+      }
       return next;
     });
   }, []);
@@ -2600,6 +2633,536 @@ export default function App() {
   // Typing state for Nova
   const [isTyping, setIsTyping] = useState(false);
   const typingTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  // Isolated Debug Snapshot & Scenario Jump Orchestrator
+  const preDebugSnapshotRef = useRef<{
+    storage: LocalStorageSnapshot;
+    activeTab: 'Today' | 'Plan' | 'Discover';
+    activeVirtualIndex: number;
+    cardsState: SuggestionCardItemState[];
+    planStore: PlanFoundationStore;
+    savedItemIds: string[];
+    isRestDay: boolean;
+    todayRestRecordId: string | null;
+    chatMessages: ChatMessage[];
+    sheetInput: string;
+    isChatOpen: boolean;
+    isChatSheetExited: boolean;
+    activePlanChat: PlanNovaChatRequest | null;
+    isSavedSheetOpen: boolean;
+    isTyping: boolean;
+  } | null>(null);
+
+  const ensureDebugModeEntered = useCallback(() => {
+    if (isDebugModeRef.current) return;
+    preDebugSnapshotRef.current = {
+      storage: captureLocalStorageSnapshot(),
+      activeTab,
+      activeVirtualIndex,
+      cardsState: cardsStateRef.current.map((c) => ({ ...c })),
+      planStore: planStoreRef.current,
+      savedItemIds: [...savedItemIds],
+      isRestDay,
+      todayRestRecordId: todayRestRecordIdRef.current,
+      chatMessages: [...chatMessages],
+      sheetInput,
+      isChatOpen,
+      isChatSheetExited,
+      activePlanChat,
+      isSavedSheetOpen,
+      isTyping,
+    };
+    isDebugModeRef.current = true;
+    setIsDebugMode(true);
+  }, [
+    activeTab,
+    activeVirtualIndex,
+    savedItemIds,
+    isRestDay,
+    chatMessages,
+    sheetInput,
+    isChatOpen,
+    isChatSheetExited,
+    activePlanChat,
+    isSavedSheetOpen,
+    isTyping,
+  ]);
+
+  const handleExitDebugMode = useCallback(() => {
+    if (typingTimerRef.current) {
+      clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = null;
+    }
+    const snap = preDebugSnapshotRef.current;
+    preDebugSnapshotRef.current = null;
+
+    setIsDebugPanelOpen(false);
+    setActiveDebugScenarioId(null);
+    setDebugRunnerInitialState(null);
+    setDebugDiscoverOverride(null);
+    setDebugPlanDirective(null);
+    setActiveRunnerCardIdx(null);
+    setActiveMovementDetail(null);
+    setIsDetailOpen(false);
+    setDetailTransitionPhase('idle');
+    setChatAttachments([]);
+
+    if (snap) {
+      restoreLocalStorageSnapshot(snap.storage);
+      planStoreRef.current = snap.planStore;
+      setPlanStore(snap.planStore);
+      setCardsState(snap.cardsState);
+      setActiveVirtualIndex(snap.activeVirtualIndex);
+      setSavedItemIds(snap.savedItemIds);
+      todayRestRecordIdRef.current = snap.todayRestRecordId;
+      setIsRestDay(snap.isRestDay);
+      setChatMessages(snap.chatMessages);
+      setSheetInput(snap.sheetInput);
+      setIsChatOpen(false);
+      setIsChatSheetExited(true);
+      setActivePlanChat(null);
+      setIsSavedSheetOpen(false);
+      setIsTyping(false);
+      setActiveTab('Today');
+      setSelectedNavTab('Today');
+    } else {
+      setActiveTab('Today');
+      setSelectedNavTab('Today');
+    }
+
+    isDebugModeRef.current = false;
+    setIsDebugMode(false);
+  }, []);
+
+  const buildDebugTodayCards = useCallback(
+    (card0State: 'suggested' | 'accepted' | 'completed' = 'suggested'): SuggestionCardItemState[] => {
+      const todayKey = toLocalDateKey(new Date());
+      const base: { id: string; plan: PlanItem }[] = [
+        { id: 'card-0', plan: LUNCH_BREAK_RESET_PLAN },
+        { id: 'card-1', plan: MOBILITY_PLAN },
+        { id: 'card-2', plan: YOGA_FLOW_PLAN },
+      ];
+      return base.map(({ id, plan }, idx) => ({
+        id,
+        taskInstanceId: `debug-task::${todayKey}::${id}`,
+        completedRecordId: idx === 0 && card0State === 'completed' ? `debug-done-${todayKey}` : null,
+        originalPlanId: plan.id,
+        replacedFromPlanIds: [],
+        plan,
+        planState: idx === 0 ? card0State : 'suggested',
+        showPlanBHint: true,
+        isSkipped: false,
+      }));
+    },
+    []
+  );
+
+  const handleSelectDebugScenario = useCallback(
+    (scenarioId: string) => {
+      ensureDebugModeEntered();
+      if (typingTimerRef.current) {
+        clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = null;
+      }
+
+      const nonce = ++debugNonceRef.current;
+      setActiveDebugScenarioId(scenarioId);
+      setIsDebugPanelOpen(false);
+
+      // Clear transient layers before activating target state
+      setActiveRunnerCardIdx(null);
+      setDebugRunnerInitialState(null);
+      setActiveMovementDetail(null);
+      setIsDetailOpen(false);
+      setDetailTransitionPhase('idle');
+      setIsChatOpen(false);
+      setIsChatSheetExited(true);
+      setActivePlanChat(null);
+      setIsTyping(false);
+      setChatAttachments([]);
+      setSheetInput('');
+      setIsSavedSheetOpen(false);
+      setDebugDiscoverOverride(null);
+      if (!scenarioId.startsWith('plan-')) {
+        setDebugPlanDirective({ nonce, module: null });
+      }
+
+      // Helper for Today + Runner cards
+      const setDebugCardsAndFocus = (
+        cardIdx: number,
+        card0State: 'suggested' | 'accepted' | 'completed' = 'suggested',
+        restDay = false
+      ) => {
+        const nextCards = buildDebugTodayCards(card0State);
+        cardsStateRef.current = nextCards;
+        setCardsState(nextCards);
+        setActiveVirtualIndex(cardIdx);
+        setIsRestDay(restDay);
+        setActiveTab('Today');
+        setSelectedNavTab('Today');
+      };
+
+      // ─── Today States ───────────────────────────────────────────────────────
+      if (scenarioId === 'today-card-1') {
+        setDebugCardsAndFocus(0, 'suggested', false);
+        return;
+      }
+      if (scenarioId === 'today-card-2') {
+        setDebugCardsAndFocus(1, 'suggested', false);
+        return;
+      }
+      if (scenarioId === 'today-card-3') {
+        setDebugCardsAndFocus(2, 'suggested', false);
+        return;
+      }
+      if (scenarioId === 'today-in-progress') {
+        setDebugCardsAndFocus(0, 'accepted', false);
+        return;
+      }
+      if (scenarioId === 'today-completed' || scenarioId === 'today-restart') {
+        setDebugCardsAndFocus(0, 'completed', false);
+        return;
+      }
+      if (scenarioId === 'today-rest') {
+        setDebugCardsAndFocus(0, 'suggested', true);
+        return;
+      }
+      if (scenarioId === 'today-movement-video') {
+        setDebugCardsAndFocus(0, 'suggested', false);
+        const videoStep = LUNCH_BREAK_RESET_PLAN.activities?.[1] ?? LUNCH_BREAK_RESET_PLAN.activities?.[0];
+        if (videoStep) {
+          setActiveMovementDetail(getMovementDetailForStep(videoStep));
+        }
+        return;
+      }
+      if (scenarioId === 'today-movement-no-video') {
+        setDebugCardsAndFocus(0, 'suggested', false);
+        const noVideoStep = LUNCH_BREAK_RESET_PLAN.activities?.[2];
+        if (noVideoStep) {
+          setActiveMovementDetail(getMovementDetailForStep(noVideoStep));
+        }
+        return;
+      }
+
+      // ─── 练习工具 (Exercise Session Runner) States ──────────────────────────
+      if (scenarioId.startsWith('runner-')) {
+        const openRunnerWith = (cardIdx: number, initial: Omit<RunnerDebugInitialState, 'nonce'>) => {
+          setDebugCardsAndFocus(cardIdx, 'suggested', false);
+          setDebugRunnerInitialState({ ...initial, nonce });
+          setActiveRunnerCardIdx(cardIdx);
+        };
+
+        switch (scenarioId) {
+          case 'runner-step-first':
+            openRunnerWith(0, { stepIndex: 0 });
+            return;
+          case 'runner-step-middle':
+            openRunnerWith(0, { stepIndex: 1 });
+            return;
+          case 'runner-step-last':
+            openRunnerWith(0, { stepIndex: 2 });
+            return;
+          case 'runner-guidance-breath':
+            openRunnerWith(0, { stepIndex: 0 });
+            return;
+          case 'runner-guidance-stretch':
+            // Card 1 (MOBILITY_PLAN) step 0 is bilateral pose_loop with switchSides: true
+            openRunnerWith(1, { stepIndex: 0, remainingSeconds: 32 });
+            return;
+          case 'runner-guidance-walk':
+            // Card 0 step 2 is Easy walk (pocket_ambient)
+            openRunnerWith(0, { stepIndex: 2 });
+            return;
+          case 'runner-running':
+            openRunnerWith(0, { stepIndex: 1, remainingSeconds: 45, isPaused: false });
+            return;
+          case 'runner-paused':
+            openRunnerWith(0, { stepIndex: 1, remainingSeconds: 42, isPaused: true });
+            return;
+          case 'runner-2s-left':
+            openRunnerWith(0, { stepIndex: 0, remainingSeconds: 2, isPaused: false });
+            return;
+          case 'runner-auto-advance':
+            openRunnerWith(0, { stepIndex: 0, remainingSeconds: 2, isPaused: false });
+            return;
+          case 'runner-ended-early':
+            openRunnerWith(0, { stepIndex: 1, isPaused: true, openExitConfirm: true });
+            return;
+          case 'runner-save-error':
+            openRunnerWith(0, { stepIndex: 2, initialPhase: 'save_error' });
+            return;
+          default:
+            openRunnerWith(0, { stepIndex: 0 });
+            return;
+        }
+      }
+
+      // ─── Plan States ────────────────────────────────────────────────────────
+      if (scenarioId.startsWith('plan-')) {
+        const cyclePresetMap: Record<string, CycleDebugPreset> = {
+          'plan-home': 'standard',
+          'plan-goal-view': 'standard',
+          'plan-rhythm-detail': 'standard',
+          'plan-cycle-avg-pace': 'avg_pace',
+          'plan-cycle-early': 'early',
+          'plan-cycle-zero': 'zero',
+          'plan-cycle-missing': 'missing',
+          'plan-cycle-paused': 'paused',
+          'plan-cycle-ended': 'ended',
+          'plan-cycle-below-band': 'below_band',
+        };
+        const cyclePreset = cyclePresetMap[scenarioId];
+        const lastWeekAnswered = scenarioId === 'plan-last-week-answered';
+        const bundle = buildDebugPlanBundle({ lastWeekAnswered });
+        const targetStore = cyclePreset ? buildCycleDebugStore(cyclePreset) : bundle.store;
+        planStoreRef.current = targetStore;
+        setPlanStore(targetStore);
+        setHasVisitedPlan(true);
+        setActiveTab('Plan');
+        setSelectedNavTab('Plan');
+
+        if (scenarioId === 'plan-rhythm-detail' || scenarioId.startsWith('plan-cycle-')) {
+          setDebugPlanDirective({ nonce, module: 'goal', scrollToGoalRhythm: true });
+          return;
+        }
+
+        switch (scenarioId) {
+          case 'plan-home':
+            setDebugPlanDirective({ nonce, module: null });
+            return;
+          case 'plan-goal-view':
+            setDebugPlanDirective({ nonce, module: 'goal' });
+            return;
+          case 'plan-goal-edit':
+            setDebugPlanDirective({ nonce, module: 'goal', goalNovaAction: 'adjust' });
+            return;
+          case 'plan-goal-review':
+            setDebugPlanDirective({ nonce, module: 'goal', goalNovaAction: 'review' });
+            return;
+          case 'plan-this-week-current':
+            setDebugPlanDirective({ nonce, module: null, openWeekSheet: true, weekSheetOffset: 0 });
+            return;
+          case 'plan-this-week-past':
+            setDebugPlanDirective({ nonce, module: null, openWeekSheet: true, weekSheetOffset: -1 });
+            return;
+          case 'plan-this-week-selected-day':
+            setDebugPlanDirective({
+              nonce,
+              module: null,
+              openWeekSheet: true,
+              weekSheetOffset: 0,
+              selectedDateKey: bundle.activeDateKey,
+            });
+            return;
+          case 'plan-last-week-unanswered':
+          case 'plan-last-week-answered':
+            setDebugPlanDirective({ nonce, module: 'weekly_review' });
+            return;
+          case 'plan-history-active':
+            setDebugPlanDirective({ nonce, module: 'history', selectedDateKey: bundle.activeDateKey });
+            return;
+          case 'plan-history-rest':
+            setDebugPlanDirective({ nonce, module: 'history', selectedDateKey: bundle.restDateKey });
+            return;
+          case 'plan-history-empty':
+            setDebugPlanDirective({ nonce, module: 'history', selectedDateKey: bundle.emptyDateKey });
+            return;
+          case 'plan-preferences-unsaved':
+            setDebugPlanDirective({ nonce, module: 'preferences', preferencesMode: 'unsaved' });
+            return;
+          case 'plan-preferences-saved':
+            setDebugPlanDirective({ nonce, module: 'preferences', preferencesMode: 'saved' });
+            return;
+          case 'plan-health-connected':
+            setDebugPlanDirective({ nonce, module: 'health', healthConnected: true });
+            return;
+          case 'plan-health-unconnected':
+            setDebugPlanDirective({ nonce, module: 'health', healthConnected: false });
+            return;
+          default:
+            setDebugPlanDirective({ nonce, module: null });
+            return;
+        }
+      }
+
+      // ─── Discover States ────────────────────────────────────────────────────
+      if (scenarioId.startsWith('discover-')) {
+        setHasVisitedDiscover(true);
+        setActiveTab('Discover');
+        setSelectedNavTab('Discover');
+
+        switch (scenarioId) {
+          case 'discover-feed':
+            setSavedItemIds(['why-5-minutes-counts']);
+            setIsSavedSheetOpen(false);
+            setDebugDiscoverOverride({ nonce, feedStatus: 'ready', openDetailItemId: null });
+            return;
+          case 'discover-saved-empty':
+            setSavedItemIds([]);
+            setDebugDiscoverOverride({ nonce, feedStatus: 'ready', openDetailItemId: null });
+            setIsSavedSheetOpen(true);
+            return;
+          case 'discover-saved-items':
+            setSavedItemIds([
+              'why-5-minutes-counts',
+              'low-energy-desk-stretch',
+              'easy-walk-cadence',
+            ]);
+            setDebugDiscoverOverride({ nonce, feedStatus: 'ready', openDetailItemId: null });
+            setIsSavedSheetOpen(true);
+            return;
+          case 'discover-detail':
+            setSavedItemIds(['why-5-minutes-counts']);
+            setIsSavedSheetOpen(false);
+            setDebugDiscoverOverride({
+              nonce,
+              feedStatus: 'ready',
+              openDetailItemId: 'why-5-minutes-counts',
+            });
+            return;
+          case 'discover-loading':
+            setIsSavedSheetOpen(false);
+            setDebugDiscoverOverride({ nonce, feedStatus: 'loading', openDetailItemId: null });
+            return;
+          case 'discover-empty':
+            setIsSavedSheetOpen(false);
+            setDebugDiscoverOverride({ nonce, feedStatus: 'empty', openDetailItemId: null });
+            return;
+          case 'discover-error':
+            setIsSavedSheetOpen(false);
+            setDebugDiscoverOverride({ nonce, feedStatus: 'error', openDetailItemId: null });
+            return;
+          default:
+            setDebugDiscoverOverride({ nonce, feedStatus: 'ready', openDetailItemId: null });
+            return;
+        }
+      }
+
+      // ─── Nova Chat States ───────────────────────────────────────────────────
+      if (scenarioId.startsWith('nova-')) {
+        setDebugCardsAndFocus(0, 'suggested', false);
+        setIsChatSheetExited(false);
+        setIsChatOpen(true);
+        setInputPlaceholder('Message Nova…');
+
+        if (scenarioId === 'nova-empty') {
+          setChatMessages([]);
+          return;
+        }
+
+        const sampleHistory: ChatMessage[] = [
+          {
+            id: `debug-nova-1-${nonce}`,
+            sender: 'user',
+            text: 'I only have about 10 minutes between meetings today.',
+          },
+          {
+            id: `debug-nova-2-${nonce}`,
+            sender: 'ai',
+            text: 'A short lunch reset works well here—3 minutes of breathing, shoulder rolls, and an easy walk to clear your head.',
+          },
+          {
+            id: `debug-nova-3-${nonce}`,
+            sender: 'user',
+            text: 'Sounds manageable. Can we keep it gentle on my neck?',
+          },
+          {
+            id: `debug-nova-4-${nonce}`,
+            sender: 'ai',
+            text: 'Of course. Keep your circles small and slow, and pause anytime if your upper back feels tight.',
+          },
+        ];
+
+        if (scenarioId === 'nova-history') {
+          setChatMessages(sampleHistory);
+          return;
+        }
+
+        if (scenarioId === 'nova-typing-input') {
+          setChatMessages(sampleHistory.slice(0, 2));
+          setSheetInput('Can we swap the walk for a seated stretch today?');
+          return;
+        }
+
+        if (scenarioId === 'nova-attachment-added') {
+          setChatMessages(sampleHistory.slice(0, 2));
+          const imgFile = new File(['debug-image'], 'posture-check.png', { type: 'image/png' });
+          const pdfFile = new File(['debug-pdf'], 'physio-notes.pdf', { type: 'application/pdf' });
+          setChatAttachments([
+            {
+              id: `debug-att-img-${nonce}`,
+              file: imgFile,
+              name: 'posture-check.png',
+              kind: 'image',
+              previewUrl: DEBUG_NOVA_ATTACHMENT_IMAGE_DATA_URL,
+            },
+            {
+              id: `debug-att-pdf-${nonce}`,
+              file: pdfFile,
+              name: 'physio-notes.pdf',
+              kind: 'pdf',
+            },
+          ]);
+          return;
+        }
+
+        if (scenarioId === 'nova-replying') {
+          setChatMessages([
+            ...sampleHistory.slice(0, 2),
+            {
+              id: `debug-nova-user-wait-${nonce}`,
+              sender: 'user',
+              text: 'Could you suggest a gentler afternoon routine?',
+            },
+          ]);
+          setIsTyping(true);
+          return;
+        }
+
+        if (scenarioId === 'nova-confirm-card') {
+          setChatMessages([
+            {
+              id: `debug-nova-confirm-u-${nonce}`,
+              sender: 'user',
+              text: 'My energy is a bit low today—can we lighten the plan?',
+            },
+            {
+              id: `debug-nova-confirm-ai-${nonce}`,
+              sender: 'ai',
+              text: 'Here are two lighter options for Today. Pick one to update your card right away:',
+              options: [
+                {
+                  label: 'Swap to 5-min Desk stiffness relief',
+                  action: 'accept',
+                  targetPlan: MOBILITY_PLAN,
+                  primary: true,
+                },
+                {
+                  label: 'Take a gentle rest day instead',
+                  action: 'skip_task',
+                },
+              ],
+            },
+          ]);
+          setActivePlanChat({
+            id: `debug-plan-confirm-${nonce}`,
+            kind: 'review_goal',
+            actionTitle: 'Review goal',
+            sourceModule: 'goal',
+            sourceLabel: 'About this goal',
+            introMessage: 'Quick check-in: how does “Get back into running” feel this week?',
+            inputPlaceholder: 'Add a note (optional)…',
+            goalTitle: 'Get back into running',
+            initialFeeling: 'steady',
+            initialNote: '',
+            onCommit: () => ({ ok: true, confirmedSummary: 'Check-in saved (Debug).' }),
+          });
+          return;
+        }
+      }
+    },
+    [buildDebugTodayCards, ensureDebugModeEntered]
+  );
 
   // Convert any element's viewport rect into phoneFrameRef padding-box local coordinates
   const toFrameLocalRect = useCallback((el: HTMLElement | null, fallbackRadius: number): MediaFrameRect | null => {
@@ -4300,15 +4863,28 @@ export default function App() {
                   activeTab === 'Today' ? 'flex' : 'hidden'
                 }`}
               >
-                <span
+                <div
                   id="today-brand-title"
-                  className="text-[32px] font-bold leading-[38px] tracking-[-0.024em] text-[#1C1C1E] shrink-0"
+                  className="h-[38px] flex items-center shrink-0"
                 >
-                  Genki
-                </span>
+                  <picture className="block h-[26px] max-w-[132px]">
+                    <source srcSet="/assets/brand/genki-life-logo.webp" type="image/webp" />
+                    <img
+                      id="today-brand-logo-img"
+                      src="/assets/brand/genki-life-logo.png"
+                      alt="Genki Life"
+                      width={121}
+                      height={26}
+                      decoding="async"
+                      fetchPriority="high"
+                      draggable={false}
+                      className="block h-[26px] w-[121px] max-w-[132px] object-contain object-left select-none pointer-events-none"
+                    />
+                  </picture>
+                </div>
 
-                {weatherAssetSrc && (
-                  <div className="relative flex items-center shrink-0">
+                <div className="relative flex items-center gap-1.5 shrink-0">
+                  {weatherAssetSrc && (
                     <div
                       id="today-weather-icon-wrap"
                       aria-hidden="true"
@@ -4340,8 +4916,23 @@ export default function App() {
                         className="block pointer-events-none select-none"
                       />
                     </div>
-                  </div>
-                )}
+                  )}
+
+                  <button
+                    type="button"
+                    id="today-debug-trigger-btn"
+                    data-debug-trigger="true"
+                    data-debug-return-btn={isDebugMode ? 'true' : undefined}
+                    onClick={() => setIsDebugPanelOpen(true)}
+                    className={`h-[28px] px-2.5 rounded-full text-[11.5px] leading-[15px] font-semibold tracking-[-0.01em] transition-all active:scale-95 cursor-pointer shrink-0 ${
+                      isDebugMode
+                        ? 'bg-[#5E5BAE] text-white shadow-[0_3px_10px_rgba(94,91,174,0.28)]'
+                        : 'bg-white/85 hover:bg-white text-[#5E5BAE] border border-[#5E5BAE]/20 shadow-[0_2px_8px_rgba(38,38,63,0.08)]'
+                    }`}
+                  >
+                    Debug
+                  </button>
+                </div>
               </div>
             );
           })()}
@@ -4512,7 +5103,7 @@ export default function App() {
                                 <span className="text-[12.5px] leading-[16px] font-medium text-[#5E5BAE]">
                                   Today’s suggestion
                                 </span>
-                                {cardState === 'completed' && (
+                                {cardState === 'completed' ? (
                                   <span
                                     data-card-completed-badge="true"
                                     className="inline-flex items-center gap-1 text-[12.5px] leading-[16px] font-semibold text-[#5E5BAE]"
@@ -4520,7 +5111,14 @@ export default function App() {
                                     <Check className="w-3.5 h-3.5 stroke-[2.6]" aria-hidden="true" />
                                     <span>Completed</span>
                                   </span>
-                                )}
+                                ) : cardState === 'accepted' ? (
+                                  <span
+                                    data-card-in-progress-badge="true"
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#EFEBF9] text-[11.5px] leading-[15px] font-semibold text-[#5E5BAE]"
+                                  >
+                                    <span>In progress</span>
+                                  </span>
+                                ) : null}
                               </div>
 
                               <CardContentWipeRow
@@ -4746,6 +5344,8 @@ export default function App() {
                 onOpenPlanNovaChat={openPlanNovaChat}
                 onOverlayChange={setIsPlanOverlayOpen}
                 onPreferencesChange={handlePreferencesChange}
+                isDebugMode={isDebugMode}
+                debugDirective={debugPlanDirective}
               />
             </React.Suspense>
           )}
@@ -4762,6 +5362,7 @@ export default function App() {
                 onToggleSave={handleToggleSave}
                 isSavedSheetOpen={isSavedSheetOpen}
                 setIsSavedSheetOpen={setIsSavedSheetOpen}
+                debugOverride={isDebugMode ? debugDiscoverOverride : null}
               />
             </React.Suspense>
           )}
@@ -5234,6 +5835,20 @@ export default function App() {
                         </React.Suspense>
                       </div>
                     )}
+                    {isTyping && (
+                      <div
+                        data-nova-typing-indicator="true"
+                        className="flex items-start"
+                        aria-live="polite"
+                        aria-label="Nova is replying"
+                      >
+                        <div className="px-4 py-3 rounded-[20px] rounded-bl-xs bg-[#F2F2F7]/90 border border-black/[0.04] shadow-2xs inline-flex items-center gap-1.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#5E5BAE]/70 animate-bounce [animation-delay:0ms]" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#5E5BAE]/70 animate-bounce [animation-delay:140ms]" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#5E5BAE]/70 animate-bounce [animation-delay:280ms]" />
+                        </div>
+                      </div>
+                    )}
                     <div ref={chatMessagesEndRef} />
                   </div>
 
@@ -5401,7 +6016,7 @@ export default function App() {
         <AnimatePresence>
           {activeRunnerCardIdx !== null && cardsState[activeRunnerCardIdx] && (
             <ExerciseSessionRunner
-              key={`${cardsState[activeRunnerCardIdx].id}-${cardsState[activeRunnerCardIdx].plan.id}`}
+              key={`${cardsState[activeRunnerCardIdx].id}-${cardsState[activeRunnerCardIdx].plan.id}-${debugRunnerInitialState?.nonce ?? 'live'}`}
               cardId={cardsState[activeRunnerCardIdx].id}
               logicalTaskId={cardsState[activeRunnerCardIdx].taskInstanceId}
               planId={cardsState[activeRunnerCardIdx].plan.id}
@@ -5426,6 +6041,7 @@ export default function App() {
               viewportWidth={frameSize.width}
               viewportHeight={frameSize.height}
               shouldReduceMotion={Boolean(shouldReduceMotion)}
+              debugInitialState={isDebugMode ? debugRunnerInitialState : null}
               onPersistSession={handlePersistPracticeSession}
               onClose={handleCloseRunner}
             />
@@ -5452,6 +6068,38 @@ export default function App() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* 10. Floating Compact Debug Return Pill (visible on every jumped screen/overlay during Debug mode) */}
+        {isDebugMode &&
+          !isDebugPanelOpen &&
+          (activeTab !== 'Today' ||
+            activeRunnerCardIdx !== null ||
+            activeMovementDetail !== null ||
+            isChatOpen ||
+            isDetailOpen ||
+            isSavedSheetOpen) && (
+            <button
+              type="button"
+              id="debug-floating-return-btn"
+              data-debug-return-btn="true"
+              onClick={() => setIsDebugPanelOpen(true)}
+              className="absolute top-[7px] left-1/2 -translate-x-1/2 z-[120] h-[26px] px-3 rounded-full bg-[#1C1C1E]/90 hover:bg-[#1C1C1E] active:scale-95 text-white text-[11.5px] leading-[15px] font-semibold shadow-[0_4px_14px_rgba(24,20,40,0.28)] border border-white/15 backdrop-blur-md inline-flex items-center gap-1.5 transition-all cursor-pointer"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-[#A9A2F8]" aria-hidden="true" />
+              <span>Debug</span>
+            </button>
+          )}
+
+        {/* 11. Debug State Launcher Drawer */}
+        <DebugLauncherDrawer
+          isOpen={isDebugPanelOpen}
+          isDebugMode={isDebugMode}
+          activeScenarioId={activeDebugScenarioId}
+          shouldReduceMotion={Boolean(shouldReduceMotion)}
+          onSelectScenario={handleSelectDebugScenario}
+          onExitDebugMode={handleExitDebugMode}
+          onClosePanel={() => setIsDebugPanelOpen(false)}
+        />
 
       </div>
     </div>
