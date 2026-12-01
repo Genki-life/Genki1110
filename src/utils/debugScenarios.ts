@@ -48,8 +48,6 @@ export interface DiscoverDebugOverride {
 export interface PlanDebugDirective {
   nonce: number;
   module: null | 'goal' | 'journey' | 'weekly_review' | 'history' | 'preferences' | 'health';
-  /** Scrolls GoalDetailView directly to the Cycle Rhythm card when true */
-  scrollToGoalRhythm?: boolean;
   /** Optional Nova sub-action triggered immediately for Goal edit/review */
   goalNovaAction?: 'adjust' | 'review' | null;
   /** Opens the This week activity sheet when true */
@@ -301,7 +299,7 @@ export const DEBUG_SCENARIOS: readonly DebugScenarioItem[] = [
   {
     id: 'plan-rhythm-detail',
     group: 'Plan',
-    pageLabel: 'Plan · Cycle rhythm',
+    pageLabel: 'Plan · Current cycle',
     stateLabel: '周期节律图（28天 · 第14天 · 9次）',
     description: 'T=28, R=14, N=9（4.5 sessions/week · 18 projected）',
     keywords: ['plan', 'rhythm', 'your rhythm', 'current cycle', 'cycle', '节律', '详情', '28', '14', '9'],
@@ -309,7 +307,7 @@ export const DEBUG_SCENARIOS: readonly DebugScenarioItem[] = [
   {
     id: 'plan-cycle-avg-pace',
     group: 'Plan',
-    pageLabel: 'Plan · Cycle rhythm',
+    pageLabel: 'Plan · Current cycle',
     stateLabel: '无逐日明细（Average pace 直线）',
     description: '仅有累计次数，绘制起点到当前点的平均节律直线',
     keywords: ['plan', 'cycle', 'rhythm', 'average pace', '累计', '无逐日'],
@@ -317,7 +315,7 @@ export const DEBUG_SCENARIOS: readonly DebugScenarioItem[] = [
   {
     id: 'plan-cycle-early',
     group: 'Plan',
-    pageLabel: 'Plan · Cycle rhythm',
+    pageLabel: 'Plan · Current cycle',
     stateLabel: '不足7天（第5天 · 隐藏预测线）',
     description: 'Day 5（E<7），仅展示已完成实线，隐藏预测虚线',
     keywords: ['plan', 'cycle', 'rhythm', 'early', 'day 5', '不足7天', '隐藏预测'],
@@ -325,7 +323,7 @@ export const DEBUG_SCENARIOS: readonly DebugScenarioItem[] = [
   {
     id: 'plan-cycle-zero',
     group: 'Plan',
-    pageLabel: 'Plan · Cycle rhythm',
+    pageLabel: 'Plan · Current cycle',
     stateLabel: '完成 0 次（隐藏预测线）',
     description: '有完整记录但 N=0，显示 0 且不显示预测虚线',
     keywords: ['plan', 'cycle', 'rhythm', 'zero', '0次', '无完成'],
@@ -333,7 +331,7 @@ export const DEBUG_SCENARIOS: readonly DebugScenarioItem[] = [
   {
     id: 'plan-cycle-missing',
     group: 'Plan',
-    pageLabel: 'Plan · Cycle rhythm',
+    pageLabel: 'Plan · Current cycle',
     stateLabel: '记录缺失（显示 — · 隐藏预测线）',
     description: '周期内存在未知区间，显示 — 而非估算值',
     keywords: ['plan', 'cycle', 'rhythm', 'missing', '缺失', 'incomplete'],
@@ -341,7 +339,7 @@ export const DEBUG_SCENARIOS: readonly DebugScenarioItem[] = [
   {
     id: 'plan-cycle-paused',
     group: 'Plan',
-    pageLabel: 'Plan · Cycle rhythm',
+    pageLabel: 'Plan · Current cycle',
     stateLabel: '周期已暂停（Paused · 隐藏预测线）',
     description: '周期处于暂停状态，隐藏终点预测虚线',
     keywords: ['plan', 'cycle', 'rhythm', 'paused', '暂停'],
@@ -349,7 +347,7 @@ export const DEBUG_SCENARIOS: readonly DebugScenarioItem[] = [
   {
     id: 'plan-cycle-ended',
     group: 'Plan',
-    pageLabel: 'Plan · Cycle rhythm',
+    pageLabel: 'Plan · Current cycle',
     stateLabel: '周期已结束（Day 28 · 显示实际总次数）',
     description: '周期最后一天（R=0），显示实际完成总次数 17',
     keywords: ['plan', 'cycle', 'rhythm', 'ended', 'completed', '结束'],
@@ -357,10 +355,34 @@ export const DEBUG_SCENARIOS: readonly DebugScenarioItem[] = [
   {
     id: 'plan-cycle-below-band',
     group: 'Plan',
-    pageLabel: 'Plan · Cycle rhythm',
+    pageLabel: 'Plan · Current cycle',
     stateLabel: '低于参考带（含调整建议入口）',
     description: '第14天完成 3 次（低于 6–10），展示可选 Adjust 入口',
     keywords: ['plan', 'cycle', 'rhythm', 'below', 'adjust', '低于参考带', '调整'],
+  },
+  {
+    id: 'plan-cycle-day7-neck',
+    group: 'Plan',
+    pageLabel: 'Plan · 周期回顾',
+    stateLabel: '第 7 天首周回顾（Daily Neck & Shoulder Relief）',
+    description: '14 天周期第 7 天，Last week 展示 How did this fit into your week?，支持提前 Review goal 含 Estimate',
+    keywords: ['plan', 'cycle', 'day 7', 'neck', 'shoulder', 'review', 'hard to fit', '首周回顾', '周期回顾'],
+  },
+  {
+    id: 'plan-cycle-expired-review',
+    group: 'Plan',
+    pageLabel: 'Plan · 周期回顾',
+    stateLabel: '周期到期待确认（不自动完成）',
+    description: '14 天周期第 14 天到期，仅触发回顾入口，需用户自主确认达成或 Decide later',
+    keywords: ['plan', 'cycle', 'expired', 'review', '周期到期', '达成确认', '周期回顾'],
+  },
+  {
+    id: 'plan-cycle-target-reached',
+    group: 'Plan',
+    pageLabel: 'Plan · 周期回顾',
+    stateLabel: '达到可选次数待确认（8/8 · 不自动完成）',
+    description: '第 10 天完成 8/8 次，仅触发回顾入口，需用户自主确认目标是否达成',
+    keywords: ['plan', 'cycle', 'target', 'reached', 'review', '次数达标', '周期回顾'],
   },
   {
     id: 'plan-this-week-current',
@@ -445,18 +467,18 @@ export const DEBUG_SCENARIOS: readonly DebugScenarioItem[] = [
   {
     id: 'plan-health-connected',
     group: 'Plan',
-    pageLabel: 'Plan · Health data',
-    stateLabel: 'Health data 已连接',
-    description: 'Apple Health 已连接并展示健康指标数据',
-    keywords: ['plan', 'health', 'health data', '已连接', 'connected', 'apple health'],
+    pageLabel: 'Plan · Apple Health',
+    stateLabel: 'Apple Health 已连接',
+    description: 'Apple Health 已连接设置页（Manage Access）',
+    keywords: ['plan', 'health', 'health data', '已连接', 'connected', 'apple health', 'manage access'],
   },
   {
     id: 'plan-health-unconnected',
     group: 'Plan',
-    pageLabel: 'Plan · Health data',
-    stateLabel: 'Health data 未连接',
-    description: 'Apple Health 未连接空状态',
-    keywords: ['plan', 'health', 'health data', '未连接', 'unconnected', 'apple health'],
+    pageLabel: 'Plan · Apple Health',
+    stateLabel: 'Apple Health 未连接',
+    description: 'Apple Health 未连接设置页（Connect Apple Health）',
+    keywords: ['plan', 'health', 'health data', '未连接', 'unconnected', 'apple health', 'connect'],
   },
 
   // ─── Discover ─────────────────────────────────────────────────────────────
@@ -697,7 +719,10 @@ export type CycleDebugPreset =
   | 'missing'
   | 'paused'
   | 'ended'
-  | 'below_band';
+  | 'below_band'
+  | 'day7_neck'
+  | 'expired_review'
+  | 'target_reached';
 
 export function buildCycleDebugStore(
   preset: CycleDebugPreset,
@@ -707,9 +732,22 @@ export function buildCycleDebugStore(
   const localToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const base = buildDebugPlanBundle({ referenceDate: localToday }).store;
 
-  const T = 28;
+  const isNeckCyclePreset =
+    preset === 'day7_neck' || preset === 'expired_review' || preset === 'target_reached';
+
+  const T = isNeckCyclePreset ? 14 : 28;
   const startOffsetDays =
-    preset === 'early' ? -4 : preset === 'ended' ? -27 : -13;
+    preset === 'early'
+      ? -4
+      : preset === 'ended'
+      ? -27
+      : preset === 'day7_neck'
+      ? -6
+      : preset === 'expired_review'
+      ? -13
+      : preset === 'target_reached'
+      ? -9
+      : -13;
   const cycleStartDateKey = toLocalDateKey(addLocalDays(localToday, startOffsetDays));
   const trackingStartDateKey = toLocalDateKey(addLocalDays(localToday, -42));
 
@@ -726,11 +764,22 @@ export function buildCycleDebugStore(
     ended: [0, 1, 3, 5, 6, 8, 10, 11, 13, 15, 16, 18, 20, 21, 23, 25, 27],
     // 3 sessions in Day 1..Day 14 (< 6 lower bound)
     below_band: [1, 6, 11],
+    // Day 7 of 14: 4 sessions completed
+    day7_neck: [0, 2, 4, 6],
+    // Day 14 of 14: 7 sessions completed (cycle ended, unconfirmed!)
+    expired_review: [0, 2, 4, 6, 8, 10, 12],
+    // Day 10 of 14: 8/8 target reached (unconfirmed!)
+    target_reached: [0, 1, 2, 4, 5, 6, 8, 9],
   };
 
   const cycleStartDate = addLocalDays(localToday, startOffsetDays);
   const targetOffsets = dayOffsetsMap[preset];
-  const primaryHabitId = base.commitment?.strategies?.[0]?.habitId ?? 'habit-debug-walk';
+  const baseCommitment = base.commitment!;
+  const neckCommitmentId = `commitment::cycle::neck-${preset}`;
+  const effectiveCommitmentId = isNeckCyclePreset ? neckCommitmentId : baseCommitment.id;
+  const primaryHabitId = isNeckCyclePreset
+    ? `habit::neck-${preset}`
+    : baseCommitment.strategies?.[0]?.habitId ?? 'habit-debug-walk';
 
   const generatedCompletions: PlanFoundationStore['taskCompletions'] = targetOffsets.map(
     (dayOffset, idx) => {
@@ -740,8 +789,8 @@ export function buildCycleDebugStore(
         dateObj.getFullYear(),
         dateObj.getMonth(),
         dateObj.getDate(),
-        12,
-        15
+        15,
+        10
       ).toISOString();
       return {
         id: `debug-cycle-tc-${preset}-${idx + 1}`,
@@ -750,28 +799,68 @@ export function buildCycleDebugStore(
         completedAt,
         hasExactTimestamp: true,
         status: 'done',
-        cardId: 'lunch_break_reset',
-        planId: 'lunch_break_reset',
-        originalPlanId: 'lunch_break_reset',
+        cardId: isNeckCyclePreset ? 'desk_stiffness_relief' : 'lunch_break_reset',
+        planId: isNeckCyclePreset ? 'desk_stiffness_relief' : 'lunch_break_reset',
+        originalPlanId: isNeckCyclePreset ? 'desk_stiffness_relief' : 'lunch_break_reset',
         replacedFromPlanIds: [],
-        title: 'Lunch break reset',
+        title: isNeckCyclePreset ? '3-min seated desk release' : 'Lunch break reset',
         exerciseSegments: [
           {
-            exerciseType: 'walk',
-            title: 'Easy walk',
-            plannedDurationMinutes: 8,
-            actualDurationMinutes: 8,
+            exerciseType: isNeckCyclePreset ? 'stretch' : 'walk',
+            title: isNeckCyclePreset ? 'Upper trap stretch' : 'Easy walk',
+            plannedDurationMinutes: isNeckCyclePreset ? 3 : 8,
+            actualDurationMinutes: isNeckCyclePreset ? 3 : 8,
             durationTrust: 'measured',
             linkedHabitId: primaryHabitId,
           },
         ],
         linkedHabitIds: [primaryHabitId],
+        commitmentId: isNeckCyclePreset ? effectiveCommitmentId : undefined,
         actionTier: 'regular',
         actionVersion: 'v1',
         source: 'today',
       };
     }
   );
+
+  // Preserve a Day 0 standalone first practice record to verify strict isolation across cycle transitions
+  if (isNeckCyclePreset) {
+    const day0Date = addLocalDays(cycleStartDate, -1);
+    const day0Key = toLocalDateKey(day0Date);
+    generatedCompletions.unshift({
+      id: `debug-day0-standalone-${preset}`,
+      logicalTaskId: `debug-day0-standalone-logical-${preset}`,
+      dateKey: day0Key,
+      completedAt: new Date(
+        day0Date.getFullYear(),
+        day0Date.getMonth(),
+        day0Date.getDate(),
+        14,
+        0
+      ).toISOString(),
+      hasExactTimestamp: true,
+      status: 'done',
+      cardId: 'day0_first_practice',
+      planId: 'day0_first_practice',
+      originalPlanId: 'day0_first_practice',
+      replacedFromPlanIds: [],
+      title: 'Day 0 first seated release',
+      exerciseSegments: [
+        {
+          exerciseType: 'stretch',
+          title: 'Neck roll',
+          plannedDurationMinutes: 3,
+          actualDurationMinutes: 3,
+          durationTrust: 'measured',
+        },
+      ],
+      linkedHabitIds: [],
+      isFirstPracticeStandalone: true,
+      actionTier: 'regular',
+      actionVersion: 'v1',
+      source: 'today',
+    });
+  }
 
   // Add one duplicate logicalTaskId and one undone record on standard to prove exact deduplication (N stays 9)
   if (preset === 'standard' && generatedCompletions.length > 0) {
@@ -789,23 +878,62 @@ export function buildCycleDebugStore(
     });
   }
 
-  const baseCommitment = base.commitment!;
-  const updatedCommitment: PlanFoundationStore['commitment'] = {
-    ...baseCommitment,
-    status:
-      preset === 'paused'
-        ? 'paused'
-        : preset === 'ended'
-        ? 'completed'
-        : 'active',
-    completedAt: preset === 'ended' ? localToday.toISOString() : null,
-    observationWindow: '28 days',
-    cycleLengthDays: T,
-    cycleStartDateKey,
-    targetSessions: 16,
-    dailyBreakdownKnown: preset === 'avg_pace' ? false : true,
-    cumulativeCompletedOverride: preset === 'avg_pace' ? 9 : null,
-  };
+  const updatedCommitment: PlanFoundationStore['commitment'] = isNeckCyclePreset
+    ? {
+        ...baseCommitment,
+        id: effectiveCommitmentId,
+        summary: 'Daily Neck & Shoulder Relief',
+        originalIntent: 'Need something quick to loosen my shoulders without leaving my chair.',
+        strategySummary: '3-min seated desk release · Weekday afternoon breaks',
+        whenCue: 'Weekday afternoon breaks',
+        whatYouDo: '3-min seated desk release',
+        movements: [
+          { name: 'Upper trap stretch', durationSeconds: 60 },
+          { name: 'Chest opener', durationSeconds: 60 },
+          { name: 'Wrist release', durationSeconds: 60 },
+        ],
+        durationMinutes: 3,
+        seatedOnly: true,
+        strategies: [
+          {
+            habitId: primaryHabitId,
+            label: '3-min seated desk release',
+            regularAction: '3-min seated desk release',
+            minimumAction: '2-min seated desk release',
+            cueTiming: 'Weekday afternoon breaks',
+            frequencyDescription: 'Weekday afternoon breaks',
+            frequencyIsDescriptiveOnly: true,
+            version: 'v1',
+            confirmedAt: cycleStartDate.toISOString(),
+          },
+        ],
+        status: 'active',
+        completedAt: null,
+        completedCycleSummary: null,
+        observationWindow: '14 days',
+        cycleLengthDays: 14,
+        cycleStartDateKey,
+        targetSessions: 8,
+        dailyBreakdownKnown: true,
+        cumulativeCompletedOverride: null,
+        source: 'user',
+      }
+    : {
+        ...baseCommitment,
+        status:
+          preset === 'paused'
+            ? 'paused'
+            : preset === 'ended'
+            ? 'completed'
+            : 'active',
+        completedAt: preset === 'ended' ? localToday.toISOString() : null,
+        observationWindow: '28 days',
+        cycleLengthDays: T,
+        cycleStartDateKey,
+        targetSessions: 16,
+        dailyBreakdownKnown: preset === 'avg_pace' ? false : true,
+        cumulativeCompletedOverride: preset === 'avg_pace' ? 9 : null,
+      };
 
   const unknownRanges =
     preset === 'missing'
@@ -821,6 +949,7 @@ export function buildCycleDebugStore(
   return {
     ...base,
     commitment: updatedCommitment,
+    pastCommitments: isNeckCyclePreset ? [] : base.pastCommitments,
     taskCompletions: generatedCompletions,
     coverage: {
       ...base.coverage,
@@ -880,15 +1009,15 @@ export function buildDebugPreferences(): PreferenceItem[] {
       id: 'debug-pref-activities',
       category: 'feels_right',
       title: 'Activities',
-      summary: 'Walk · Stretch · Mobility',
-      shortTag: 'Walk · Stretch · Mobility',
+      summary: 'Everyday Movement & Play, Stretch & Release',
+      shortTag: 'Everyday Movement & Play, Stretch & Release',
       howItHelps: 'Leans toward movement styles you enjoy.',
       learnedFrom: 'Saved by you.',
       updatedAt: 'Saved in Debug',
       isConfirmed: true,
       source: 'user_explicit',
       prefKind: 'activities',
-      activities: { selected: ['Walk', 'Stretch', 'Mobility'] },
+      activities: { selected: ['walking', 'flexibility'] },
     },
   ];
 }

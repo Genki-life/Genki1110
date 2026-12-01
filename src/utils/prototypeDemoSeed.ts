@@ -8,7 +8,6 @@ import {
 import {
   PlanFoundationStore,
   StorageLike,
-  addExerciseSession,
   completeTaskCard,
   createEmptyPlanFoundationStore,
   recordLifecycleEvent,
@@ -212,17 +211,18 @@ export function createIsolatedPlanPreviewFixture(
     }).store;
   };
 
-  // Helper for adding a multi-exercise combo task card (1 Done task, 2 explicit exercise segments)
+  // Helper for adding a multi-exercise combo task card (1 Done task, multiple explicit exercise segments)
   const addComboTaskCard = (
     offsetDays: number,
     suffix: string,
     opts: {
+      fixedLogicalTaskId?: string;
       planId: string;
       title: string;
       hour: number;
       minute?: number;
       segments: Array<{
-        exerciseType: 'walk' | 'stretch' | 'mobility' | 'strength' | 'cardio' | 'other';
+        exerciseType: 'walk' | 'stretch' | 'mobility' | 'breathing' | 'strength' | 'cardio' | 'other';
         workoutActivityType: string;
         locationContext: 'indoor' | 'outdoor';
         title: string;
@@ -236,7 +236,7 @@ export function createIsolatedPlanPreviewFixture(
       new Set(opts.segments.map((s) => s.linkedHabitId).filter((id): id is string => Boolean(id)))
     );
     store = completeTaskCard(store, {
-      logicalTaskId: `preview-task::${dk}::${suffix}`,
+      logicalTaskId: opts.fixedLogicalTaskId ?? `preview-task::${dk}::${suffix}`,
       dateKey: dk,
       completedAt: addLocalTimeIso(dk, opts.hour, opts.minute ?? 20),
       hasExactTimestamp: true,
@@ -455,145 +455,88 @@ export function createIsolatedPlanPreviewFixture(
     });
   }
 
-  // Current week Mon, Tue, Wed (e.g. Nov 23, 24, 25):
-  // 1 Done task card per day, 3 distinct HealthKit workout segments each (3 tasks total, 9 workout records total):
-  //   - Mon (+0 / Nov 23): Walking 10 min, Cycling 20 min, Yoga 15 min
-  //   - Tue (+1 / Nov 24): Running 12 min, Swimming 25 min, Functional Strength Training 18 min
-  //   - Wed (+2 / Nov 25): Hiking 30 min, Pilates 15 min, Jump Rope 6 min
-  addComboTaskCard(currentWeekStartOffset + 0, 'wk0-mon-multi-workout', {
-    planId: 'mon-movement-mix',
-    title: 'Walk, cycling & yoga',
-    hour: 8,
+  // ============================================================================
+  // 5. THIS WEEK — TODAY DEMO COMBO CARDS (2 completed combo cards across all 6 Level-1 categories)
+  //    Fixed deterministic IDs; strictly isolated from real history.
+  //    Card A (8 min): Box Breathing (2), Neck & Shoulder Stretch (3), Tai Chi Cloud Hands (3)
+  //    Card B (13 min): Seated Upper-Back Rotation (2), Chair Yoga (4), Gentle March in Place (2), Easy Walk (5)
+  //    Day totals by Level-1 category: 2, 5, 3, 4, 2, 5 min.
+  // ============================================================================
+  addComboTaskCard(0, 'this-week-demo-card-a', {
+    fixedLogicalTaskId: 'preview-task::this-week-demo-card-a',
+    planId: 'this-week-demo-combo-a',
+    title: 'Morning mindful reset',
+    hour: 9,
     minute: 15,
     segments: [
       {
-        exerciseType: 'walk',
-        workoutActivityType: 'HKWorkoutActivityTypeWalking',
-        locationContext: 'outdoor',
-        title: 'Walking',
-        minutes: 10,
-        linkedHabitId: PREVIEW_SHORT_WALKS_HABIT_ID,
+        exerciseType: 'breathing',
+        workoutActivityType: 'breathing',
+        locationContext: 'indoor',
+        title: 'Box Breathing',
+        minutes: 2,
+        linkedHabitId: null,
       },
       {
-        exerciseType: 'cardio',
-        workoutActivityType: 'HKWorkoutActivityTypeCycling',
-        locationContext: 'outdoor',
-        title: 'Cycling',
-        minutes: 20,
+        exerciseType: 'stretch',
+        workoutActivityType: 'HKWorkoutActivityTypeFlexibility',
+        locationContext: 'indoor',
+        title: 'Neck & Shoulder Stretch',
+        minutes: 3,
+        linkedHabitId: null,
+      },
+      {
+        exerciseType: 'other',
+        workoutActivityType: 'HKWorkoutActivityTypeTaiChi',
+        locationContext: 'indoor',
+        title: 'Tai Chi Cloud Hands',
+        minutes: 3,
+        linkedHabitId: null,
+      },
+    ],
+  });
+
+  addComboTaskCard(0, 'this-week-demo-card-b', {
+    fixedLogicalTaskId: 'preview-task::this-week-demo-card-b',
+    planId: 'this-week-demo-combo-b',
+    title: 'Afternoon movement flow',
+    hour: 14,
+    minute: 30,
+    segments: [
+      {
+        exerciseType: 'stretch',
+        workoutActivityType: 'HKWorkoutActivityTypeFlexibility',
+        locationContext: 'indoor',
+        title: 'Seated Upper-Back Rotation',
+        minutes: 2,
         linkedHabitId: null,
       },
       {
         exerciseType: 'other',
         workoutActivityType: 'HKWorkoutActivityTypeYoga',
         locationContext: 'indoor',
-        title: 'Yoga',
-        minutes: 15,
-        linkedHabitId: null,
-      },
-    ],
-  });
-
-  addComboTaskCard(currentWeekStartOffset + 1, 'wk0-tue-multi-workout', {
-    planId: 'tue-movement-mix',
-    title: 'Run, swim & strength',
-    hour: 8,
-    minute: 30,
-    segments: [
-      {
-        exerciseType: 'cardio',
-        workoutActivityType: 'HKWorkoutActivityTypeRunning',
-        locationContext: 'outdoor',
-        title: 'Running',
-        minutes: 12,
+        title: 'Chair Yoga',
+        minutes: 4,
         linkedHabitId: null,
       },
       {
         exerciseType: 'cardio',
-        workoutActivityType: 'HKWorkoutActivityTypeSwimming',
+        workoutActivityType: 'energyRelease',
         locationContext: 'indoor',
-        title: 'Swimming',
-        minutes: 25,
+        title: 'Gentle March in Place',
+        minutes: 2,
         linkedHabitId: null,
       },
-      {
-        exerciseType: 'strength',
-        workoutActivityType: 'HKWorkoutActivityTypeFunctionalStrengthTraining',
-        locationContext: 'indoor',
-        title: 'Functional Strength Training',
-        minutes: 18,
-        linkedHabitId: null,
-      },
-    ],
-  });
-
-  addComboTaskCard(currentWeekStartOffset + 2, 'wk0-wed-multi-workout', {
-    planId: 'wed-movement-mix',
-    title: 'Hike, Pilates & jump rope',
-    hour: 8,
-    minute: 45,
-    segments: [
       {
         exerciseType: 'walk',
-        workoutActivityType: 'HKWorkoutActivityTypeHiking',
+        workoutActivityType: 'HKWorkoutActivityTypeWalking',
         locationContext: 'outdoor',
-        title: 'Hiking',
-        minutes: 30,
-        linkedHabitId: null,
-      },
-      {
-        exerciseType: 'other',
-        workoutActivityType: 'HKWorkoutActivityTypePilates',
-        locationContext: 'indoor',
-        title: 'Pilates',
-        minutes: 15,
-        linkedHabitId: null,
-      },
-      {
-        exerciseType: 'cardio',
-        workoutActivityType: 'HKWorkoutActivityTypeJumpRope',
-        locationContext: 'indoor',
-        title: 'Jump Rope',
-        minutes: 6,
+        title: 'Easy Walk',
+        minutes: 5,
         linkedHabitId: null,
       },
     ],
   });
-
-  // Two standalone Running sessions (Tue + Wed) with distinct stable IDs:
-  // Included in week & day workout summaries without increasing Done task count (stays 3 tasks completed).
-  const tueDateKey = dayKey(currentWeekStartOffset + 1);
-  store = addExerciseSession(store, {
-    id: `preview-session::${tueDateKey}::standalone-run-tue`,
-    dateKey: tueDateKey,
-    occurredAt: addLocalTimeIso(tueDateKey, 18, 10),
-    hasExactTimestamp: true,
-    exerciseType: 'cardio',
-    workoutActivityType: 'HKWorkoutActivityTypeRunning',
-    locationContext: 'outdoor',
-    actualDurationMinutes: 15,
-    durationTrust: 'user_reported_actual',
-    plannedDurationMinutes: 15,
-    source: 'manual',
-    linkedHabitId: null,
-    title: 'Evening easy run',
-  }).store;
-
-  const wedDateKey = dayKey(currentWeekStartOffset + 2);
-  store = addExerciseSession(store, {
-    id: `preview-session::${wedDateKey}::standalone-run-wed`,
-    dateKey: wedDateKey,
-    occurredAt: addLocalTimeIso(wedDateKey, 18, 25),
-    hasExactTimestamp: true,
-    exerciseType: 'cardio',
-    workoutActivityType: 'HKWorkoutActivityTypeRunning',
-    locationContext: 'outdoor',
-    actualDurationMinutes: 20,
-    durationTrust: 'user_reported_actual',
-    plannedDurationMinutes: 20,
-    source: 'manual',
-    linkedHabitId: null,
-    title: 'Afternoon recovery run',
-  }).store;
 
   // Ensure weeklyReviews stays empty so Weekly review defaults to unanswered for Last week
   void currentWeek;

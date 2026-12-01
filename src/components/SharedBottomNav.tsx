@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'motion/react';
-import { Calendar, Sliders, Compass } from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import { Calendar, Sliders, Compass, X } from 'lucide-react';
 
 export type PrimaryTabId = 'Today' | 'Plan' | 'Discover';
 
@@ -12,6 +12,10 @@ export interface SharedBottomNavProps {
   isHidden: boolean;
   barRef: React.RefObject<HTMLDivElement | null>;
   shouldReduceMotion: boolean;
+  /** First-visit single-question prompt bubble anchored above the bottom-right Nova button */
+  showFirstVisitPromptBubble?: boolean;
+  onOpenFromPromptBubble?: () => void;
+  onDismissPromptBubble?: () => void;
 }
 
 const TABS: Array<{ id: PrimaryTabId; icon: React.ComponentType<{ className?: string; strokeWidth?: number }> }> = [
@@ -59,6 +63,9 @@ export const SharedBottomNav = React.memo(function SharedBottomNav({
   isHidden,
   barRef,
   shouldReduceMotion,
+  showFirstVisitPromptBubble = false,
+  onOpenFromPromptBubble,
+  onDismissPromptBubble,
 }: SharedBottomNavProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const navInnerRef = useRef<HTMLDivElement>(null);
@@ -339,67 +346,117 @@ export const SharedBottomNav = React.memo(function SharedBottomNav({
           </div>
         </nav>
 
-        {/* Right Fixed 54x54 Nova Bubble Entry — Direct Trigger to Existing Chat Drawer */}
-        <button
-          id="bottom-talk-to-nova-btn"
-          type="button"
-          tabIndex={isHidden ? -1 : undefined}
-          aria-label="Talk to Nova"
-          onPointerDown={() => setIsNovaPressed(true)}
-          onPointerUp={() => setIsNovaPressed(false)}
-          onPointerCancel={() => setIsNovaPressed(false)}
-          onPointerLeave={() => setIsNovaPressed(false)}
-          onClick={() => {
-            setIsNovaPressed(false);
-            setIsNovaLaunching(true);
-            onOpenNovaChat();
-          }}
-          className={`genki-mobile-focus relative w-[54px] h-[54px] shrink-0 rounded-full flex items-center justify-center cursor-pointer select-none bg-transparent border-0 p-0 ${
-            isHidden ? 'pointer-events-none' : 'pointer-events-auto'
-          }`}
-        >
-          {/* Translucent Lavender Morphing Bubble Body */}
-          <motion.span
-            id="nova-bubble-visual"
-            aria-hidden="true"
-            initial={false}
-            animate={
-              shouldReduceMotion
-                ? { opacity: isNovaPressed ? 0.78 : 1 }
-                : isNovaPressed
-                ? { scaleX: 0.94, scaleY: 0.88, y: 1 }
-                : isNovaLaunching
-                ? { scaleX: 1.07, scaleY: 1.11, y: -4 }
-                : { scaleX: 1, scaleY: 1, y: 0 }
-            }
-            transition={
-              shouldReduceMotion
-                ? { duration: 0.1, ease: 'easeOut' }
-                : { type: 'spring', stiffness: 480, damping: 24, mass: 0.65 }
-            }
-            className={`nova-bubble-body w-[54px] h-[54px] flex items-center justify-center ${
-              shouldReduceMotion ? '' : 'nova-bubble-animated'
+        {/* Right Fixed 54x54 Nova Bubble Entry + Optional First-Visit Single-Question Prompt Bubble */}
+        <div className="relative shrink-0 flex items-center justify-center">
+          <AnimatePresence>
+            {showFirstVisitPromptBubble && !isHidden && (
+              <motion.div
+                id="today-nova-first-visit-bubble"
+                role="dialog"
+                aria-label="Nova suggestion"
+                initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.96 }}
+                transition={{ duration: shouldReduceMotion ? 0.12 : 0.2, ease: [0.22, 1, 0.36, 1] }}
+                className="pointer-events-auto absolute bottom-[calc(100%+10px)] right-0 z-30 flex items-center gap-0.5 rounded-[18px] bg-white/95 backdrop-blur-md border border-[#5E5BAE]/18 shadow-[0_8px_24px_rgba(68,64,132,0.14)] pl-3.5 pr-1.5 py-1 min-h-[44px] max-w-[304px]"
+              >
+                <button
+                  id="today-nova-bubble-open-btn"
+                  type="button"
+                  onClick={() => {
+                    setIsNovaLaunching(true);
+                    if (onOpenFromPromptBubble) {
+                      onOpenFromPromptBubble();
+                    } else {
+                      onOpenNovaChat();
+                    }
+                  }}
+                  className="genki-mobile-focus flex-1 text-left text-[13.5px] font-medium leading-[1.3] text-[#1F1F26] whitespace-nowrap py-1.5 pr-1 cursor-pointer bg-transparent border-0"
+                >
+                  Want something that fits right now?
+                </button>
+                <button
+                  id="today-nova-bubble-dismiss-btn"
+                  type="button"
+                  aria-label="Dismiss prompt"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDismissPromptBubble?.();
+                  }}
+                  className="genki-mobile-focus shrink-0 w-[34px] h-[34px] rounded-full flex items-center justify-center text-[#787886] hover:text-[#1F1F26] hover:bg-[#F3F2FA] active:scale-95 transition-colors cursor-pointer bg-transparent border-0"
+                >
+                  <X className="w-3.5 h-3.5" strokeWidth={2.2} />
+                </button>
+                {/* Subtle pointer tail aimed at Nova button center */}
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -bottom-[5px] right-[21px] w-[10px] h-[10px] rotate-45 bg-white/95 border-r border-b border-[#5E5BAE]/18"
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          <button
+            id="bottom-talk-to-nova-btn"
+            type="button"
+            tabIndex={isHidden ? -1 : undefined}
+            aria-label="Talk to Nova"
+            onPointerDown={() => setIsNovaPressed(true)}
+            onPointerUp={() => setIsNovaPressed(false)}
+            onPointerCancel={() => setIsNovaPressed(false)}
+            onPointerLeave={() => setIsNovaPressed(false)}
+            onClick={() => {
+              setIsNovaPressed(false);
+              setIsNovaLaunching(true);
+              onOpenNovaChat();
+            }}
+            className={`genki-mobile-focus relative w-[54px] h-[54px] shrink-0 rounded-full flex items-center justify-center cursor-pointer select-none bg-transparent border-0 p-0 ${
+              isHidden ? 'pointer-events-none' : 'pointer-events-auto'
             }`}
           >
-            {/* Drifting Specular Highlight */}
-            <span
-              className={`nova-bubble-highlight ${
-                shouldReduceMotion ? '' : 'nova-bubble-highlight-animated'
+            {/* Translucent Lavender Morphing Bubble Body */}
+            <motion.span
+              id="nova-bubble-visual"
+              aria-hidden="true"
+              initial={false}
+              animate={
+                shouldReduceMotion
+                  ? { opacity: isNovaPressed ? 0.78 : 1 }
+                  : isNovaPressed
+                  ? { scaleX: 0.94, scaleY: 0.88, y: 1 }
+                  : isNovaLaunching
+                  ? { scaleX: 1.07, scaleY: 1.11, y: -4 }
+                  : { scaleX: 1, scaleY: 1, y: 0 }
+              }
+              transition={
+                shouldReduceMotion
+                  ? { duration: 0.1, ease: 'easeOut' }
+                  : { type: 'spring', stiffness: 480, damping: 24, mass: 0.65 }
+              }
+              className={`nova-bubble-body w-[54px] h-[54px] flex items-center justify-center ${
+                shouldReduceMotion ? '' : 'nova-bubble-animated'
               }`}
-            />
-            {/* Soft Drifting Lavender Internal Caustic */}
-            <span
-              className={`nova-bubble-caustic ${
-                shouldReduceMotion ? '' : 'nova-bubble-caustic-animated'
-              }`}
-            />
-            {/* Delicate Top Glass Rim */}
-            <span className="nova-bubble-rim" />
+            >
+              {/* Drifting Specular Highlight */}
+              <span
+                className={`nova-bubble-highlight ${
+                  shouldReduceMotion ? '' : 'nova-bubble-highlight-animated'
+                }`}
+              />
+              {/* Soft Drifting Lavender Internal Caustic */}
+              <span
+                className={`nova-bubble-caustic ${
+                  shouldReduceMotion ? '' : 'nova-bubble-caustic-animated'
+                }`}
+              />
+              {/* Delicate Top Glass Rim */}
+              <span className="nova-bubble-rim" />
 
-            {/* Secondary 4-Point Star Cue */}
-            <NovaFourPointStarIcon className="relative z-10 w-[18px] h-[18px] text-[#5E5BAE]/85 drop-shadow-[0_1px_2px_rgba(255,255,255,0.65)]" />
-          </motion.span>
-        </button>
+              {/* Secondary 4-Point Star Cue */}
+              <NovaFourPointStarIcon className="relative z-10 w-[18px] h-[18px] text-[#5E5BAE]/85 drop-shadow-[0_1px_2px_rgba(255,255,255,0.65)]" />
+            </motion.span>
+          </button>
+        </div>
       </div>
     </motion.div>
   );

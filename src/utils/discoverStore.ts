@@ -7,12 +7,18 @@ const LEGACY_DISCOVER_SAVED_KEYS = [
 ] as const;
 
 export const DISCOVER_CATALOG_IDS = [
-  'walk-mindful',
-  'desk-decompression',
-  'parasympathetic-breath',
-  'evening-soundscape',
-  'morning-yoga-flow',
-  'after-lunch-stroll',
+  'box-breathing',
+  'neck-shoulder-stretch',
+  'tai-chi-cloud-hands',
+  'chair-yoga',
+  'gentle-march-in-place',
+  'after-lunch-walk',
+  'seated-body-scan',
+  'seated-upper-back-rotation',
+  'seated-baduanjin',
+  'supported-heel-raises',
+  'one-song-dance-break',
+  'easy-stair-walk',
 ] as const;
 
 export type DiscoverCatalogId = (typeof DISCOVER_CATALOG_IDS)[number];

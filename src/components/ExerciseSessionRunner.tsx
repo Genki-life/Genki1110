@@ -55,8 +55,15 @@ export interface ExerciseSessionRunnerProps {
    * or `false` when persistence fails (runner remains in Retry result state).
    */
   onPersistSession: (record: PracticeSessionRecord) => boolean;
-  /** Called only when exiting without saving (e.g. dismissing after permanent save error or zero progress) */
-  onClose: (result: { saved: boolean; allTargetsReached: boolean; hadPractice: boolean }) => void;
+  /** Called when closing runner (either cleanly with zero progress or after saving session) */
+  onClose: (result: {
+    saved: boolean;
+    allTargetsReached: boolean;
+    hadPractice: boolean;
+    totalGuidedSeconds: number;
+    completedStepsCount: number;
+    totalStepsCount: number;
+  }) => void;
 }
 
 interface StepRuntimeState {
@@ -649,9 +656,19 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
       const record = buildRecordSnapshot(finalSteps, endedEarly);
       const hadPractice = hasPracticeActivityRecorded(record);
 
+      const completedStepsCount = record.steps.filter((s) => s.status === 'completed').length;
+      const totalStepsCount = record.steps.length;
+
       // If user exited immediately with zero progress/skips, close cleanly without saving noise
       if (endedEarly && !hadPractice) {
-        onClose({ saved: false, allTargetsReached: false, hadPractice: false });
+        onClose({
+          saved: false,
+          allTargetsReached: false,
+          hadPractice: false,
+          totalGuidedSeconds: 0,
+          completedStepsCount: 0,
+          totalStepsCount,
+        });
         return;
       }
 
@@ -664,6 +681,9 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
           saved: true,
           allTargetsReached: record.allTargetsReached,
           hadPractice,
+          totalGuidedSeconds: record.totalGuidedSeconds,
+          completedStepsCount,
+          totalStepsCount,
         });
       } else {
         setPendingFailedRecord(record);
@@ -892,6 +912,9 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
         saved: true,
         allTargetsReached: pendingFailedRecord.allTargetsReached,
         hadPractice: hasPracticeActivityRecorded(pendingFailedRecord),
+        totalGuidedSeconds: pendingFailedRecord.totalGuidedSeconds,
+        completedStepsCount: pendingFailedRecord.steps.filter((s) => s.status === 'completed').length,
+        totalStepsCount: pendingFailedRecord.steps.length,
       });
     }
   }, [onClose, onPersistSession, pendingFailedRecord]);
@@ -984,7 +1007,15 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
             onClick={() => {
               setIsMoreMenuOpen(false);
               if (phase === 'save_error') {
-                onClose({ saved: false, allTargetsReached: false, hadPractice: true });
+                onClose({
+                  saved: false,
+                  allTargetsReached: false,
+                  hadPractice: true,
+                  totalGuidedSeconds: pendingFailedRecord?.totalGuidedSeconds ?? 0,
+                  completedStepsCount:
+                    pendingFailedRecord?.steps.filter((s) => s.status === 'completed').length ?? 0,
+                  totalStepsCount: pendingFailedRecord?.steps.length ?? steps.length,
+                });
                 return;
               }
               setIsExitConfirmOpen(true);
@@ -1107,7 +1138,15 @@ export const ExerciseSessionRunner: React.FC<ExerciseSessionRunnerProps> = ({
               type="button"
               data-runner-action="dismiss-failed"
               onClick={() =>
-                onClose({ saved: false, allTargetsReached: false, hadPractice: true })
+                onClose({
+                  saved: false,
+                  allTargetsReached: false,
+                  hadPractice: true,
+                  totalGuidedSeconds: pendingFailedRecord?.totalGuidedSeconds ?? 0,
+                  completedStepsCount:
+                    pendingFailedRecord?.steps.filter((s) => s.status === 'completed').length ?? 0,
+                  totalStepsCount: pendingFailedRecord?.steps.length ?? steps.length,
+                })
               }
               className="w-full h-[44px] min-h-[44px] rounded-[14px] bg-[#F2F1F7] hover:bg-[#E7E5F2] active:scale-[0.985] text-[#5E5A69] text-[14px] font-semibold transition-colors flex items-center justify-center cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE]"
             >

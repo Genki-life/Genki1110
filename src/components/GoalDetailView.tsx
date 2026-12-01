@@ -1,15 +1,14 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useMemo } from 'react';
 import { Check, ChevronRight } from 'lucide-react';
 import {
   CompletedGoalNextStepChoice,
   ConfirmedActionStrategy,
+  GoalMovementItem,
   PhaseCommitmentRecord,
   PlanFoundationStore,
   deriveCommitmentStrategyLine,
   formatGoalReviewFeelingLabel,
 } from '../utils/planDataFoundation';
-import { computeCycleRhythmModel } from '../utils/cycleRhythmModel';
-import { CycleRhythmCard } from './CycleRhythmCard';
 
 export type GoalDetailSubMode = 'overview' | 'adjust' | 'review' | 'confirm_completion';
 
@@ -19,6 +18,14 @@ export interface GoalNextStepSubmitInput {
   nextRegularAction?: string;
   nextMinimumAction?: string;
   nextFrequencyDescription?: string;
+  nextWhenCue?: string | null;
+  nextWhatYouDo?: string | null;
+  nextMovements?: GoalMovementItem[] | null;
+  nextDurationMinutes?: number | null;
+  nextSeatedOnly?: boolean | null;
+  nextCycleLengthDays?: number | null;
+  nextCycleStartDateKey?: string | null;
+  nextTargetSessions?: number | null;
   newFocusSummary?: string;
   newFocusOriginalIntent?: string;
 }
@@ -27,8 +34,6 @@ interface GoalDetailViewProps {
   store: PlanFoundationStore;
   commitment: PhaseCommitmentRecord | null;
   activeHabit: ConfirmedActionStrategy | null;
-  referenceDate?: Date;
-  scrollToRhythmNonce?: number;
   onOpenAdjustInNova: (initialMode: 'strategy' | 'direction') => void;
   onOpenReviewInNova: () => void;
   onOpenNextStepInNova: (choice: CompletedGoalNextStepChoice) => void;
@@ -45,28 +50,12 @@ export function GoalDetailView({
   store,
   commitment,
   activeHabit,
-  referenceDate,
-  scrollToRhythmNonce = 0,
   onOpenAdjustInNova,
   onOpenReviewInNova,
   onOpenNextStepInNova,
 }: GoalDetailViewProps) {
-  const rhythmSectionRef = useRef<HTMLDivElement | null>(null);
   const strategyLine = useMemo(() => deriveCommitmentStrategyLine(commitment), [commitment]);
   const primaryStrategyHabit = activeHabit ?? commitment?.strategies?.[0] ?? null;
-
-  const cycleRhythmModel = useMemo(
-    () => computeCycleRhythmModel(store, commitment, referenceDate),
-    [store, commitment, referenceDate]
-  );
-
-  useEffect(() => {
-    if (!scrollToRhythmNonce) return;
-    const raf = window.requestAnimationFrame(() => {
-      rhythmSectionRef.current?.scrollIntoView({ block: 'start', behavior: 'auto' });
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [scrollToRhythmNonce]);
 
   const isCompleted = commitment?.status === 'completed';
   const completedDateLabel = formatShortIsoDate(commitment?.completedAt);
@@ -97,9 +86,6 @@ export function GoalDetailView({
         data-goal-status="empty"
         className="flex flex-col gap-4 text-[15px] leading-[22px] text-[#302D3D]"
       >
-        <div ref={rhythmSectionRef}>
-          <CycleRhythmCard model={cycleRhythmModel} />
-        </div>
         <section className="rounded-[20px] bg-[#F8F6FC] border border-[rgba(74,66,98,0.08)] p-4 flex flex-col gap-3">
           <p className="text-[15px] leading-[22px] text-[#524C63]">No focus set yet.</p>
           <button
@@ -162,14 +148,6 @@ export function GoalDetailView({
         </div>
       )}
 
-      {/* Cycle Rhythm Chart Card */}
-      <div ref={rhythmSectionRef}>
-        <CycleRhythmCard
-          model={cycleRhythmModel}
-          onAdjustPace={() => onOpenAdjustInNova('strategy')}
-        />
-      </div>
-
       {/* Goal Facts Card */}
       <section
         aria-label="Current goal details"
@@ -188,7 +166,7 @@ export function GoalDetailView({
         </div>
 
         <div className="pt-3 border-t border-[rgba(74,66,98,0.08)] flex flex-col gap-1">
-          <span className="text-[13px] font-medium leading-[18px] text-[#706A7C]">Goal</span>
+          <span className="text-[13px] font-medium leading-[18px] text-[#706A7C]">Focus</span>
           <p
             id="goal-detail-summary"
             className="text-[15px] font-semibold leading-[22px] text-[#302D3D] break-words"
@@ -197,19 +175,53 @@ export function GoalDetailView({
           </p>
         </div>
 
-        {strategyLine && (
+        {(commitment.whenCue || frequencyText) && (
           <div className="pt-3 border-t border-[rgba(74,66,98,0.08)] flex flex-col gap-1">
-            <span className="text-[13px] font-medium leading-[18px] text-[#706A7C]">Strategy</span>
+            <span className="text-[13px] font-medium leading-[18px] text-[#706A7C]">When</span>
             <p
-              id="goal-detail-strategy"
+              id="goal-detail-when"
               className="text-[15px] font-normal leading-[22px] text-[#302D3D] break-words"
             >
-              {strategyLine}
+              {commitment.whenCue || frequencyText}
             </p>
           </div>
         )}
 
-        {primaryStrategyHabit && (
+        {(commitment.whatYouDo || strategyLine) && (
+          <div className="pt-3 border-t border-[rgba(74,66,98,0.08)] flex flex-col gap-1">
+            <span className="text-[13px] font-medium leading-[18px] text-[#706A7C]">
+              What you’ll do
+            </span>
+            <p
+              id="goal-detail-strategy"
+              className="text-[15px] font-normal leading-[22px] text-[#302D3D] break-words"
+            >
+              {commitment.whatYouDo || strategyLine}
+            </p>
+          </div>
+        )}
+
+        {commitment.movements && commitment.movements.length > 0 && (
+          <div className="pt-3 border-t border-[rgba(74,66,98,0.08)] flex flex-col gap-1.5">
+            <span className="text-[13px] font-medium leading-[18px] text-[#706A7C]">Movements</span>
+            <ul id="goal-detail-movements" className="space-y-1 text-[14px] leading-[20px] text-[#302D3D]">
+              {commitment.movements.map((move) => (
+                <li key={move.name} className="flex items-baseline justify-between gap-2">
+                  <span>{move.name}</span>
+                  {typeof move.durationSeconds === 'number' && move.durationSeconds > 0 && (
+                    <span className="text-[12px] text-[#706A7C] tabular-nums shrink-0">
+                      {move.durationSeconds >= 60 && move.durationSeconds % 60 === 0
+                        ? `${move.durationSeconds / 60} min`
+                        : `${move.durationSeconds}s`}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {!commitment.whatYouDo && primaryStrategyHabit && (
           <div className="pt-3 border-t border-[rgba(74,66,98,0.08)] flex flex-col gap-1">
             <span className="text-[13px] font-medium leading-[18px] text-[#706A7C]">Habit</span>
             <p
@@ -226,7 +238,7 @@ export function GoalDetailView({
           </div>
         )}
 
-        {startingAmount && (
+        {!commitment.whatYouDo && startingAmount && (
           <div className="pt-3 border-t border-[rgba(74,66,98,0.08)] flex flex-col gap-1">
             <span className="text-[13px] font-medium leading-[18px] text-[#706A7C]">
               Lighter version
@@ -240,26 +252,30 @@ export function GoalDetailView({
           </div>
         )}
 
-        {frequencyText && (
-          <div className="pt-3 border-t border-[rgba(74,66,98,0.08)] flex flex-col gap-1">
-            <span className="text-[13px] font-medium leading-[18px] text-[#706A7C]">Pace</span>
-            <p
-              id="goal-detail-frequency"
-              className="text-[15px] font-normal leading-[22px] text-[#302D3D] break-words"
-            >
-              {frequencyText}
-            </p>
-          </div>
-        )}
-
-        {observationWindow && (
+        {(commitment.cycleLengthDays || observationWindow) && (
           <div
             id="goal-detail-observation-window"
             className="pt-3 border-t border-[rgba(74,66,98,0.08)] flex flex-col gap-1"
           >
-            <span className="text-[13px] font-medium leading-[18px] text-[#706A7C]">Window</span>
-            <p className="text-[15px] font-normal leading-[22px] text-[#302D3D] break-words">
-              {observationWindow}
+            <span className="text-[13px] font-medium leading-[18px] text-[#706A7C]">Cycle</span>
+            <p className="text-[15px] font-normal leading-[22px] text-[#302D3D] tabular-nums break-words">
+              {commitment.cycleLengthDays
+                ? `${commitment.cycleLengthDays} days`
+                : observationWindow}
+            </p>
+          </div>
+        )}
+
+        {typeof commitment.targetSessions === 'number' && commitment.targetSessions > 0 && (
+          <div
+            id="goal-detail-target-sessions"
+            className="pt-3 border-t border-[rgba(74,66,98,0.08)] flex flex-col gap-1"
+          >
+            <span className="text-[13px] font-medium leading-[18px] text-[#706A7C]">
+              Practice target
+            </span>
+            <p className="text-[15px] font-normal leading-[22px] text-[#302D3D] tabular-nums">
+              {commitment.targetSessions} sessions
             </p>
           </div>
         )}
@@ -351,29 +367,50 @@ export function GoalDetailView({
         </section>
       )}
 
-      {/* Past Goals */}
+      {/* Past Goals / Archived Cycles */}
       {pastCommitments.length > 0 && (
         <section
           id="goal-past-commitments"
-          aria-label="Past goals"
+          aria-label="Past cycles"
           className="pt-3 border-t border-[rgba(74,66,98,0.08)] flex flex-col gap-2"
         >
-          <span className="text-[13px] font-medium leading-[18px] text-[#706A7C]">Past goals</span>
+          <span className="text-[13px] font-medium leading-[18px] text-[#706A7C]">Past cycles</span>
           <ul className="flex flex-col gap-2">
             {pastCommitments.map((past) => {
+              const summary = past.completedCycleSummary;
               const dateLabel =
-                formatShortIsoDate(past.completedAt) || formatShortIsoDate(past.updatedAt);
+                summary?.cycleStartDateKey && summary?.cycleEndDateKey
+                  ? `${formatShortIsoDate(`${summary.cycleStartDateKey}T12:00:00`) ?? summary.cycleStartDateKey} – ${
+                      formatShortIsoDate(`${summary.cycleEndDateKey}T12:00:00`) ?? summary.cycleEndDateKey
+                    }`
+                  : formatShortIsoDate(past.completedAt) || formatShortIsoDate(past.updatedAt);
+              const statParts: string[] = [];
+              if (typeof summary?.completedSessions === 'number') {
+                statParts.push(
+                  `${summary.completedSessions} ${summary.completedSessions === 1 ? 'session' : 'sessions'}`
+                );
+              }
+              if (summary?.sessionsPerWeekDisplay) {
+                statParts.push(`${summary.sessionsPerWeekDisplay}/wk`);
+              }
               return (
                 <li
                   key={past.id}
-                  className="rounded-[14px] bg-[#F8F6FC] border border-[rgba(74,66,98,0.06)] px-3.5 py-2.5 flex items-baseline justify-between gap-3"
+                  className="rounded-[14px] bg-[#F8F6FC] border border-[rgba(74,66,98,0.06)] px-3.5 py-2.5 flex flex-col gap-1"
                 >
-                  <span className="text-[15px] font-normal leading-[22px] text-[#302D3D] break-words">
-                    {past.summary}
-                  </span>
-                  {dateLabel && (
-                    <span className="text-[13px] font-normal leading-[18px] text-[#706A7C] tabular-nums shrink-0">
-                      {dateLabel}
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="text-[15px] font-medium leading-[22px] text-[#302D3D] break-words">
+                      {past.summary}
+                    </span>
+                    {dateLabel && (
+                      <span className="text-[13px] font-normal leading-[18px] text-[#706A7C] tabular-nums shrink-0">
+                        {dateLabel}
+                      </span>
+                    )}
+                  </div>
+                  {statParts.length > 0 && (
+                    <span className="text-[13px] font-normal leading-[18px] text-[#6B6578] tabular-nums">
+                      {statParts.join(' · ')}
                     </span>
                   )}
                 </li>

@@ -24,6 +24,11 @@ export interface GoalPlanSnapshot {
   habitLabel: string;
   hasConfirmedCommitment: boolean;
   status: 'draft' | 'active' | 'completed' | 'paused';
+  whenCue?: string | null;
+  whatYouDo?: string | null;
+  cycleLengthDays?: number | null;
+  targetSessions?: number | null;
+  seatedOnly?: boolean | null;
 }
 
 export type GoalEditableField = 'goal' | 'duration' | 'frequency' | 'lighter';
@@ -43,6 +48,9 @@ export interface GoalHubHandlers {
     choice: GoalNextStepChoice;
     nextSnapshot: GoalPlanSnapshot;
   }) => PlanNovaCommitResult;
+  onOpenGoalDetail?: () => void;
+  onOpenAdjustGoal?: () => void;
+  onOpenCycleReview?: () => void;
 }
 
 interface GoalNovaConversationProps {
@@ -961,12 +969,130 @@ export const GoalNovaConversation: React.FC<GoalNovaConversationProps> = ({
     <div id="plan-nova-goal-conversation" className="w-full space-y-3.5">
       {items.map((item) => {
         if (item.kind === 'goal_sentence') {
+          const isLatest = item.id === latestGoalSentenceId;
+          const usesCycleGoalSummary = Boolean(
+            item.snapshot.whenCue || item.snapshot.whatYouDo || item.snapshot.cycleLengthDays
+          );
+          const openAdjustAction = () => {
+            if (handlers.onOpenAdjustGoal) {
+              handlers.onOpenAdjustGoal();
+            } else {
+              openAdjustPicker();
+            }
+          };
+          const openReviewAction = () => {
+            if (handlers.onOpenCycleReview) {
+              handlers.onOpenCycleReview();
+            } else if (handlers.onOpenGoalDetail) {
+              handlers.onOpenGoalDetail();
+            } else {
+              openReviewCard();
+            }
+          };
+
+          if (usesCycleGoalSummary) {
+            const focusTitle = item.snapshot.goalText.trim() || 'Daily Neck & Shoulder Relief';
+            const rawWhat = (
+              item.snapshot.whatYouDo ||
+              item.snapshot.durationAction ||
+              '3-minute seated desk release'
+            ).trim();
+            const spokenWhat = rawWhat
+              .replace(/\b(\d+)\s*[-–]?\s*min\b/i, '$1-minute')
+              .replace(/^([A-Z])/, (m) => m.toLowerCase());
+            const article = getArticleBeforeLighter(spokenWhat);
+            const spokenWhen = (
+              item.snapshot.whenCue ||
+              item.snapshot.frequency ||
+              'weekday afternoon work breaks'
+            )
+              .trim()
+              .replace(/^([A-Z])/, (m) => m.toLowerCase());
+            const cycleDays = item.snapshot.cycleLengthDays || 14;
+            const targetCount =
+              typeof item.snapshot.targetSessions === 'number' &&
+              item.snapshot.targetSessions > 0
+                ? Math.round(item.snapshot.targetSessions)
+                : null;
+
+            return (
+              <div key={item.id} className="flex flex-col items-start">
+                <div
+                  data-testid={isLatest ? 'goal-sentence-latest' : 'goal-sentence-history'}
+                  className="w-full rounded-[22px] rounded-bl-xs bg-[#F6F5FA] border border-black/[0.045] px-4 py-3.5 shadow-2xs"
+                >
+                  <p className="font-sans text-[16px] leading-[26px] font-normal text-[#625B70]">
+                    For{' '}
+                    <InlineSentenceToken
+                      icon="target"
+                      phrase={focusTitle}
+                      ariaLabel={`Adjust goal focus: ${focusTitle}`}
+                      testId={isLatest ? 'goal-token-goal' : `goal-token-goal-${item.id}`}
+                      onClick={openAdjustAction}
+                    />
+                    , let’s do {article ? `${article} ` : ''}
+                    <InlineSentenceToken
+                      icon="timer"
+                      phrase={spokenWhat}
+                      ariaLabel={`Adjust routine: ${spokenWhat}`}
+                      testId={isLatest ? 'goal-token-duration' : `goal-token-duration-${item.id}`}
+                      onClick={openAdjustAction}
+                    />{' '}
+                    during{' '}
+                    <InlineSentenceToken
+                      icon="calendar"
+                      phrase={spokenWhen}
+                      ariaLabel={`Adjust timing: ${spokenWhen}`}
+                      testId={isLatest ? 'goal-token-frequency' : `goal-token-frequency-${item.id}`}
+                      onClick={openAdjustAction}
+                    />{' '}
+                    for the next{' '}
+                    <InlineSentenceToken
+                      icon="feather"
+                      phrase={`${cycleDays} days`}
+                      ariaLabel={`Adjust cycle length: ${cycleDays} days`}
+                      testId={isLatest ? 'goal-token-cycle' : `goal-token-cycle-${item.id}`}
+                      onClick={openAdjustAction}
+                    />
+                    .
+                    {targetCount !== null
+                      ? ` Aim for ${targetCount} sessions over the cycle.`
+                      : ''}
+                  </p>
+                </div>
+
+                {isLatest && (
+                  <div
+                    data-testid="goal-sentence-actions"
+                    className="w-full flex items-center gap-[8px] mt-2.5"
+                  >
+                    <button
+                      type="button"
+                      data-testid="goal-review-btn"
+                      onClick={openReviewAction}
+                      className="flex-1 h-[44px] min-h-[44px] px-3 rounded-[14px] bg-[#EFEBF8] hover:bg-[#E7E0F6] active:scale-[0.98] text-[#51489A] text-[13px] leading-[18px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#51489A] focus-visible:ring-offset-1 whitespace-nowrap cursor-pointer"
+                    >
+                      Review goal
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="goal-adjust-btn"
+                      onClick={openAdjustAction}
+                      className="flex-1 h-[44px] min-h-[44px] px-3 rounded-[14px] bg-[#EFEBF8] hover:bg-[#E7E0F6] active:scale-[0.98] text-[#51489A] text-[13px] leading-[18px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#51489A] focus-visible:ring-offset-1 whitespace-nowrap cursor-pointer"
+                    >
+                      Adjust goal
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          }
+
           const goalInline = formatGoalInline(item.snapshot.goalText);
           const durationInline = formatDurationPhrase(item.snapshot.durationAction);
           const frequencyInline = formatFrequencyInline(item.snapshot.frequency);
           const lighterInline = formatLighterInline(item.snapshot.lighterOption);
           const lighterArticle = getArticleBeforeLighter(lighterInline);
-          const isLatest = item.id === latestGoalSentenceId;
 
           return (
             <div key={item.id} className="flex flex-col items-start">
@@ -1018,7 +1144,7 @@ export const GoalNovaConversation: React.FC<GoalNovaConversationProps> = ({
                   <button
                     type="button"
                     data-testid="goal-review-btn"
-                    onClick={openReviewCard}
+                    onClick={openReviewAction}
                     className="flex-1 h-[44px] min-h-[44px] px-3 rounded-[14px] bg-[#EFEBF8] hover:bg-[#E7E0F6] active:scale-[0.98] text-[#51489A] text-[13px] leading-[18px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#51489A] focus-visible:ring-offset-1 whitespace-nowrap cursor-pointer"
                   >
                     Review goal
@@ -1026,7 +1152,7 @@ export const GoalNovaConversation: React.FC<GoalNovaConversationProps> = ({
                   <button
                     type="button"
                     data-testid="goal-adjust-btn"
-                    onClick={openAdjustPicker}
+                    onClick={openAdjustAction}
                     className="flex-1 h-[44px] min-h-[44px] px-3 rounded-[14px] bg-[#EFEBF8] hover:bg-[#E7E0F6] active:scale-[0.98] text-[#51489A] text-[13px] leading-[18px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#51489A] focus-visible:ring-offset-1 whitespace-nowrap cursor-pointer"
                   >
                     Adjust goal

@@ -875,6 +875,66 @@ const MOVEMENT_LIBRARY: Record<string, MovementDetailEntry> = {
     whatItWorks: ['Calves', 'Achilles and ankles'],
     cautions: ['Keep the stretch mild and steady. Stop if you feel pain or discomfort.'],
   },
+
+  'box-breathing-4444': {
+    movementId: 'box-breathing-4444',
+    name: 'Box breathing',
+    videoUrl: '/assets/movements/guided-breathing.mp4',
+    steps: [
+      'Sit comfortably with your back supported and both feet resting flat on the floor.',
+      'Inhale gently through your nose for 4 counts, letting your belly soften.',
+      'Pause comfortably for a brief beat, then exhale steadily for 4 to 6 counts.',
+    ],
+    tips: ['Keep the breath smooth and quiet without gripping your chest or jaw.'],
+    makeItEasier: ['Skip any breath hold and breathe at an easy 3-in, 4-out rhythm.'],
+    whatItWorks: ['Diaphragm', 'Calm nervous system reset'],
+    cautions: ['Return to natural breathing if you feel lightheaded. Stop if you feel discomfort.'],
+  },
+
+  'soft-jaw-eye-rest': {
+    movementId: 'soft-jaw-eye-rest',
+    name: 'Soft jaw & eye rest',
+    diagramKind: 'eye_breath',
+    steps: [
+      'Rest your hands comfortably on your lap and let your eyelids soften or look away from screens.',
+      'Unclench your back teeth slightly so your tongue rests lightly on the floor of your mouth.',
+      'Take slow, effortless breaths while letting your forehead and brow relax.',
+    ],
+    tips: ['There is nothing to stretch—just allow facial tension to melt away.'],
+    makeItEasier: ['Keep your eyes softly open with an unfocused downward gaze if preferred.'],
+    whatItWorks: ['Jaw release', 'Visual rest', 'Relaxed breathing'],
+    cautions: ['Return to natural posture anytime you feel uncomfortable.'],
+  },
+
+  'gentle-belly-breathing': {
+    movementId: 'gentle-belly-breathing',
+    name: 'Gentle belly breathing',
+    videoUrl: '/assets/movements/guided-breathing.mp4',
+    steps: [
+      'Rest one hand lightly over your abdomen while seated or lying down.',
+      'Inhale slowly so your hand rises gently outward without lifting your upper chest.',
+      'Exhale smoothly until your hand settles back down effortlessly.',
+    ],
+    tips: ['Let the exhale be unhurried and quiet rather than pushing all air out.'],
+    makeItEasier: ['Lean back against a chair or pillow for complete torso support.'],
+    whatItWorks: ['Diaphragm', 'Lower-rib expansion'],
+    cautions: ['Return to your normal breathing pace if you feel lightheaded.'],
+  },
+
+  'seated-taichi-cloud': {
+    movementId: 'seated-taichi-cloud',
+    name: 'Seated cloud hands',
+    imageUrl: movementSeatedTwistUrl,
+    steps: [
+      'Sit tall near the middle of your chair with feet flat and shoulders relaxed.',
+      'Float both hands slowly in front of your chest as if tracing wide, soft clouds.',
+      'Let your torso turn gently from side to side as your hands glide in unhurried arcs.',
+    ],
+    tips: ['Move as slowly as feels soothing, keeping elbows heavy and soft.'],
+    makeItEasier: ['Keep the arm arcs smaller and stay closer to lap height if shoulders feel tired.'],
+    whatItWorks: ['Upper torso flow', 'Breathing coordination', 'Gentle shoulder mobility'],
+    cautions: ['Stay within an easy, pain-free range. Stop if you feel discomfort.'],
+  },
 };
 
 function inferFallbackDiagram(step: PlanActivityStep): MovementDiagramKind {

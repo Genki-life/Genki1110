@@ -4,7 +4,7 @@
  * never download or execute prototypeDemoSeed.ts.
  */
 
-export const PROTOTYPE_DEMO_SEED_VERSION = '2026-11.v6-this-week-standalone-runs';
+export const PROTOTYPE_DEMO_SEED_VERSION = '2026-12.v7-this-week-six-categories';
 export const PROTOTYPE_DEMO_SEED_VERSION_KEY = 'genki.plan.demoSeedVersion.v1';
 
 /**

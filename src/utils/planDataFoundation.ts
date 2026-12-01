@@ -92,6 +92,11 @@ export interface ConfirmedActionStrategy {
   confirmedAt: string;
 }
 
+export interface GoalMovementItem {
+  name: string;
+  durationSeconds?: number;
+}
+
 export interface PhaseCommitmentRecord {
   id: string;
   version: number;
@@ -104,9 +109,19 @@ export interface PhaseCommitmentRecord {
   strategySummary?: string | null;
   strategies: ConfirmedActionStrategy[];
   status: PhaseCommitmentStatus;
+  /** Optional structured timing/cue (e.g. "Weekday afternoon work breaks") */
+  whenCue?: string | null;
+  /** Optional structured action summary (e.g. "3-min seated desk release") */
+  whatYouDo?: string | null;
+  /** Optional ordered movement list for this goal routine */
+  movements?: GoalMovementItem[] | null;
+  /** Optional duration in minutes for the routine */
+  durationMinutes?: number | null;
+  /** True when the planned routine is fully seated */
+  seatedOnly?: boolean | null;
   /** Only populated when user explicitly agreed to an observation window; NEVER fabricated */
   observationWindow?: string | null;
-  /** Optional confirmed cycle length in days (e.g. 28) */
+  /** Optional confirmed cycle length in days (e.g. 14 or 28) */
   cycleLengthDays?: number | null;
   /** Optional local YYYY-MM-DD cycle start date (Day 1) */
   cycleStartDateKey?: string | null;
@@ -118,6 +133,8 @@ export interface PhaseCommitmentRecord {
   cumulativeCompletedOverride?: number | null;
   /** ISO timestamp set ONLY when user explicitly confirms completion and persistence succeeds */
   completedAt?: string | null;
+  /** Factual cycle summary frozen when the user confirms this cycle as achieved */
+  completedCycleSummary?: CompletedCycleSummarySnapshot | null;
   /** Optional reflection & outside-app practice self-report from Review goal */
   reviewReflection?: GoalReviewReflectionRecord | null;
   /** Last real saved commitment/rhythm event driving Nova's Plan header line */
@@ -127,6 +144,17 @@ export interface PhaseCommitmentRecord {
   createdAt: string;
   updatedAt: string;
   source: 'user' | 'migrated_legacy';
+}
+
+export interface CompletedCycleSummarySnapshot {
+  completedSessions: number | null;
+  sessionsPerWeekDisplay: string | null;
+  cycleStartDateKey: string | null;
+  cycleEndDateKey: string | null;
+  cycleLengthDays: number | null;
+  elapsedDays: number | null;
+  targetSessions: number | null;
+  isCoverageComplete: boolean;
 }
 
 // ============================================================================
@@ -186,6 +214,10 @@ export interface TaskCompletionRecord {
   actionVersion?: string;
   source: 'today';
   note?: string;
+  /** True when recorded as a Day 0 standalone first practice before setting a formal cycle focus */
+  isFirstPracticeStandalone?: boolean;
+  /** Explicit formal cycle / commitment identifier that this completion belongs to */
+  commitmentId?: string | null;
 }
 
 // ============================================================================
@@ -1314,6 +1346,10 @@ export interface CompleteTaskCardInput {
   actionTier?: ActionTier;
   actionVersion?: string;
   note?: string;
+  /** Marks a Day 0 first practice as standalone so formal cycle stats do not count it */
+  isFirstPracticeStandalone?: boolean;
+  /** Associates a valid completion with a specific formal cycle/commitment ID */
+  commitmentId?: string | null;
 }
 
 /**
@@ -1409,6 +1445,10 @@ export function completeTaskCard(
     ...(input.actionVersion ? { actionVersion: input.actionVersion } : {}),
     source: 'today',
     ...(input.note?.trim() ? { note: input.note.trim() } : {}),
+    ...(input.isFirstPracticeStandalone ? { isFirstPracticeStandalone: true } : {}),
+    ...(typeof input.commitmentId === 'string' && input.commitmentId.trim()
+      ? { commitmentId: input.commitmentId.trim() }
+      : {}),
   };
 
   // Upsert TaskCompletionRecord by logicalTaskId
@@ -2147,6 +2187,17 @@ export function upsertPhaseCommitment(
     strategySummary: nextStrategySummary,
     strategies: input.strategies ?? prev?.strategies ?? [],
     status: input.status ?? prev?.status ?? 'active',
+    whenCue: prev?.whenCue ?? null,
+    whatYouDo: prev?.whatYouDo ?? null,
+    movements: prev?.movements ?? null,
+    durationMinutes: prev?.durationMinutes ?? null,
+    seatedOnly: prev?.seatedOnly ?? null,
+    observationWindow: prev?.observationWindow ?? null,
+    cycleLengthDays: prev?.cycleLengthDays ?? null,
+    cycleStartDateKey: prev?.cycleStartDateKey ?? null,
+    targetSessions: prev?.targetSessions ?? null,
+    completedAt: prev?.completedAt ?? null,
+    reviewReflection: prev?.reviewReflection ?? null,
     lastEventKind: nextEventKind,
     reviewRequested: nextReviewRequested,
     createdAt: prev?.createdAt ?? nowIso,
@@ -2156,9 +2207,11 @@ export function upsertPhaseCommitment(
 
   let nextCoverage = store.coverage;
   if (
-    !store.coverage.trackingStartDateKey &&
     input.confirmTrackingStartDateKey &&
-    isValidLocalDateKey(input.confirmTrackingStartDateKey)
+    isValidLocalDateKey(input.confirmTrackingStartDateKey) &&
+    (!store.coverage.trackingStartDateKey ||
+      store.coverage.trackingStartSource === 'unknown' ||
+      store.coverage.trackingStartDateKey > input.confirmTrackingStartDateKey.trim())
   ) {
     nextCoverage = {
       ...store.coverage,
@@ -2356,6 +2409,53 @@ export function getWeekDoneTaskCount(
     doneTaskCount: completedTasks.length,
     completedTasks,
   };
+}
+
+/**
+ * Computes total trustworthy completed exercise minutes for a given local Monday-Sunday week.
+ * - Sums trustworthy segment durations across deduplicated Done task cards (status === 'done', source === 'today').
+ * - Sums trustworthy durations from non-today_task saved ExerciseSessionRecords (manual/early-ended/external),
+ *   preventing double counting with today_task derived sessions.
+ */
+export function getWeekCompletedMinutes(
+  store: PlanFoundationStore,
+  weekRef: Date | string
+): number {
+  const bounds = resolveWeekBoundsFromRef(weekRef);
+  const { completedTasks } = getWeekDoneTaskCount(store, bounds.weekStartKey);
+  let totalMinutes = 0;
+
+  for (const task of completedTasks) {
+    for (const seg of task.exerciseSegments) {
+      if (
+        seg.durationTrust !== undefined &&
+        seg.durationTrust !== 'unknown' &&
+        typeof seg.actualDurationMinutes === 'number' &&
+        Number.isFinite(seg.actualDurationMinutes) &&
+        seg.actualDurationMinutes > 0
+      ) {
+        totalMinutes += seg.actualDurationMinutes;
+      }
+    }
+  }
+
+  const seenSessionIds = new Set<string>();
+  for (const session of store.exerciseSessions) {
+    if (session.source === 'today_task') continue;
+    if (!isDateKeyInWeek(session.dateKey, bounds.weekStartKey, bounds.weekEndKey)) continue;
+    if (seenSessionIds.has(session.id)) continue;
+    seenSessionIds.add(session.id);
+    if (
+      session.durationTrust !== 'unknown' &&
+      typeof session.actualDurationMinutes === 'number' &&
+      Number.isFinite(session.actualDurationMinutes) &&
+      session.actualDurationMinutes > 0
+    ) {
+      totalMinutes += session.actualDurationMinutes;
+    }
+  }
+
+  return Math.round(totalMinutes);
 }
 
 export type SevenDayCoverageState = 'covered' | 'unknown' | 'load_failed';
@@ -2919,6 +3019,7 @@ const HEALTHKIT_WORKOUT_TYPE_CATALOG: Record<
   breathing: { key: 'breathing', label: 'Breathing', isHealthKitType: false },
   breath: { key: 'breathing', label: 'Breathing', isHealthKitType: false },
   breathwork: { key: 'breathing', label: 'Breathing', isHealthKitType: false },
+  energyrelease: { key: 'energyRelease', label: 'Energy & Release', isHealthKitType: false },
 };
 
 function normalizeWorkoutToken(raw: string): string {
@@ -3412,7 +3513,9 @@ export interface PlanWeekSnapshot {
   /** True when the selected week has no confirmed coverage and no Done/Rest records (never display as "0 tasks completed") */
   isWeekCoverageUnknown: boolean;
   hasLoadFailure: boolean;
+  activeDaysCount: number;
   doneTaskCount: number;
+  completedMinutes: number;
   completedTasks: TaskCompletionRecord[];
   standaloneSessions: ExerciseSessionRecord[];
   restEvents: PlanLifecycleEvent[];
@@ -3463,11 +3566,26 @@ export function getPlanWeekSnapshot(
   );
 
   const workoutSummary = getWeekWorkoutTypeSummary(store, bounds.weekStartKey);
+  const completedMinutes = getWeekCompletedMinutes(store, bounds.weekStartKey);
 
+  const activeDates = new Set<string>();
   const doneCountByDate = new Map<string, number>();
   for (const tc of completedTasks) {
+    activeDates.add(tc.dateKey);
     doneCountByDate.set(tc.dateKey, (doneCountByDate.get(tc.dateKey) ?? 0) + 1);
   }
+  for (const s of store.exerciseSessions) {
+    if (isDateKeyInWeek(s.dateKey, bounds.weekStartKey, bounds.weekEndKey)) {
+      activeDates.add(s.dateKey);
+    }
+  }
+  for (const hp of store.habitPractices) {
+    if (isDateKeyInWeek(hp.dateKey, bounds.weekStartKey, bounds.weekEndKey)) {
+      activeDates.add(hp.dateKey);
+    }
+  }
+  const activeDaysCount = activeDates.size;
+
   const standaloneCountByDate = new Map<string, number>();
   for (const s of standaloneSessions) {
     standaloneCountByDate.set(s.dateKey, (standaloneCountByDate.get(s.dateKey) ?? 0) + 1);
@@ -3589,7 +3707,9 @@ export function getPlanWeekSnapshot(
     showEarlierUnavailableNote: !canGoPrevious && !navBounds.isHistoryCoverageKnown,
     isWeekCoverageUnknown,
     hasLoadFailure,
+    activeDaysCount,
     doneTaskCount,
+    completedMinutes,
     completedTasks,
     standaloneSessions,
     restEvents,
@@ -3866,12 +3986,29 @@ export function getDayWorkoutTypeSummary(
     }
   }
 
-  return Array.from(buckets.values()).sort(
-    (a, b) =>
+  const GENKI_LEVEL1_SORT_ORDER: Record<string, number> = {
+    breathing: 0,
+    flexibility: 1,
+    taiChi: 2,
+    yoga: 3,
+    energyRelease: 4,
+    walking: 5,
+  };
+
+  return Array.from(buckets.values()).sort((a, b) => {
+    const aOrder = GENKI_LEVEL1_SORT_ORDER[a.key];
+    const bOrder = GENKI_LEVEL1_SORT_ORDER[b.key];
+    if (aOrder !== undefined && bOrder !== undefined) {
+      return aOrder - bOrder;
+    }
+    if (aOrder !== undefined) return -1;
+    if (bOrder !== undefined) return 1;
+    return (
       b.count - a.count ||
       a.label.localeCompare(b.label, 'en', { sensitivity: 'base' }) ||
       a.key.localeCompare(b.key)
-  );
+    );
+  });
 }
 
 // ============================================================================
@@ -5533,6 +5670,7 @@ export interface WeeklyReviewModel {
   factLine: string;
   movementDaysCount: number;
   doneTaskCount: number;
+  completedMinutes: number;
   restDaysCount: number;
   hasMovementRecords: boolean;
   isCoverageKnown: boolean;
@@ -5736,6 +5874,7 @@ export function getWeeklyReviewModel(
 
   const movementDaysCount = movementDates.size;
   const doneTaskCount = doneRes.doneTaskCount;
+  const completedMinutes = getWeekCompletedMinutes(store, weekStartKey);
   const restDaysCount = restDates.size;
   const hasMovementRecords = movementDaysCount > 0;
 
@@ -5997,6 +6136,7 @@ export function getWeeklyReviewModel(
     factLine,
     movementDaysCount,
     doneTaskCount,
+    completedMinutes,
     restDaysCount,
     hasMovementRecords,
     isCoverageKnown: hasCoverageInOrBeforeReviewWeek,
@@ -6257,10 +6397,26 @@ export interface AdjustGoalCommitmentInput {
   strategySummary?: string | null;
   /** Short habit label shown in Your rhythm (e.g. "Short walk") */
   habitLabel?: string;
-  /** Concrete small action tracked by Your rhythm (e.g. "10-min walk") */
+  /** Concrete small action tracked by Your rhythm (e.g. "3-min seated desk release") */
   regularAction?: string;
   minimumAction?: string;
   frequencyDescription?: string;
+  /** Structured timing cue (e.g. "Weekday afternoon work breaks") */
+  whenCue?: string | null;
+  /** Structured action summary (e.g. "3-min seated desk release") */
+  whatYouDo?: string | null;
+  /** Structured movement breakdown for this goal */
+  movements?: GoalMovementItem[] | null;
+  /** Structured duration in minutes */
+  durationMinutes?: number | null;
+  /** True when the routine can be completed fully seated */
+  seatedOnly?: boolean | null;
+  /** Confirmed cycle length in days (e.g. 14) */
+  cycleLengthDays?: number | null;
+  /** Confirmed local YYYY-MM-DD cycle start date */
+  cycleStartDateKey?: string | null;
+  /** Confirmed optional practice target count (null when unadopted) */
+  targetSessions?: number | null;
   observationWindow?: string | null;
   activeHabit?: ConfirmedActionStrategy | null;
   /** Explicit user-confirmed past Done TaskCompletionRecord IDs to link to this habit */
@@ -6295,16 +6451,78 @@ export function adjustGoalCommitment(
         ? input.observationWindow.trim()
         : null
       : prev?.observationWindow ?? null;
+  const resolvedWhenCue =
+    'whenCue' in input
+      ? input.whenCue && input.whenCue.trim()
+        ? input.whenCue.trim()
+        : null
+      : prev?.whenCue ?? null;
+  const resolvedWhatYouDo =
+    'whatYouDo' in input
+      ? input.whatYouDo && input.whatYouDo.trim()
+        ? input.whatYouDo.trim()
+        : null
+      : prev?.whatYouDo ?? null;
+  const resolvedMovements =
+    'movements' in input
+      ? Array.isArray(input.movements) && input.movements.length > 0
+        ? input.movements
+            .map((m) => ({
+              name: m.name.trim(),
+              ...(typeof m.durationSeconds === 'number' && m.durationSeconds > 0
+                ? { durationSeconds: Math.round(m.durationSeconds) }
+                : {}),
+            }))
+            .filter((m) => m.name.length > 0)
+        : null
+      : prev?.movements ?? null;
+  const resolvedDurationMinutes =
+    'durationMinutes' in input
+      ? typeof input.durationMinutes === 'number' &&
+        Number.isFinite(input.durationMinutes) &&
+        input.durationMinutes > 0
+        ? Math.round(input.durationMinutes)
+        : null
+      : prev?.durationMinutes ?? null;
+  const resolvedSeatedOnly =
+    'seatedOnly' in input
+      ? typeof input.seatedOnly === 'boolean'
+        ? input.seatedOnly
+        : null
+      : prev?.seatedOnly ?? null;
+  const resolvedCycleLengthDays =
+    'cycleLengthDays' in input
+      ? typeof input.cycleLengthDays === 'number' &&
+        Number.isFinite(input.cycleLengthDays) &&
+        input.cycleLengthDays >= 1
+        ? Math.round(input.cycleLengthDays)
+        : null
+      : prev?.cycleLengthDays ?? null;
+  const resolvedCycleStartDateKey =
+    'cycleStartDateKey' in input
+      ? input.cycleStartDateKey && isValidLocalDateKey(input.cycleStartDateKey)
+        ? input.cycleStartDateKey.trim()
+        : null
+      : prev?.cycleStartDateKey ?? null;
+  const resolvedTargetSessions =
+    'targetSessions' in input
+      ? typeof input.targetSessions === 'number' &&
+        Number.isFinite(input.targetSessions) &&
+        input.targetSessions > 0
+        ? Math.round(input.targetSessions)
+        : null
+      : prev?.targetSessions ?? null;
 
   const trimmedHabitLabel = input.habitLabel?.trim() || '';
-  const trimmedRegular = input.regularAction?.trim() || '';
+  const trimmedRegular = input.regularAction?.trim() || resolvedWhatYouDo || '';
   const trimmedMinimum = input.minimumAction?.trim() || '';
-  const trimmedFrequency = input.frequencyDescription?.trim() || '';
+  const trimmedFrequency = input.frequencyDescription?.trim() || resolvedWhenCue || '';
 
   if (input.mode === 'new_direction') {
+    const isPrevPreviewFixture = Boolean(prev?.id?.startsWith('preview-commitment::'));
     const pastCommitments = [
       ...(store.pastCommitments ?? []),
-      ...(prev ? [{ ...prev }] : []),
+      ...(prev && !isPrevPreviewFixture ? [{ ...prev }] : []),
     ];
 
     const newStrategies: ConfirmedActionStrategy[] = [];
@@ -6316,12 +6534,17 @@ export function adjustGoalCommitment(
         label: trimmedHabitLabel || effectiveRegular,
         regularAction: effectiveRegular,
         ...(trimmedMinimum ? { minimumAction: trimmedMinimum } : {}),
+        ...(resolvedWhenCue ? { cueTiming: resolvedWhenCue } : {}),
         frequencyDescription: trimmedFrequency || 'At your own pace',
         frequencyIsDescriptiveOnly: true,
         version: 'v1',
         confirmedAt: nowIso,
       });
     }
+
+    const effectiveCycleStart =
+      resolvedCycleStartDateKey ||
+      (isValidLocalDateKey(input.dateKey) ? input.dateKey.trim() : toLocalDateKey(new Date()));
 
     const nextCommitment: PhaseCommitmentRecord = {
       id: `commitment::${Date.now()}`,
@@ -6344,20 +6567,46 @@ export function adjustGoalCommitment(
           : null),
       strategies: newStrategies,
       status: 'active',
-      observationWindow: trimmedWindow,
+      whenCue: resolvedWhenCue,
+      whatYouDo: resolvedWhatYouDo || effectiveRegular || null,
+      movements: resolvedMovements,
+      durationMinutes: resolvedDurationMinutes,
+      seatedOnly: resolvedSeatedOnly,
+      observationWindow:
+        trimmedWindow ||
+        (resolvedCycleLengthDays ? `${resolvedCycleLengthDays} days` : null),
+      cycleLengthDays: resolvedCycleLengthDays,
+      cycleStartDateKey: resolvedCycleLengthDays ? effectiveCycleStart : resolvedCycleStartDateKey,
+      targetSessions: resolvedTargetSessions,
       completedAt: null,
       reviewReflection: null,
-      lastEventKind: 'new_focus',
+      lastEventKind: prev && !isPrevPreviewFixture ? 'new_focus' : 'started',
       reviewRequested: false,
       createdAt: nowIso,
       updatedAt: nowIso,
       source: 'user',
     };
 
+    let nextCoverage = store.coverage;
+    if (
+      effectiveCycleStart &&
+      isValidLocalDateKey(effectiveCycleStart) &&
+      (!store.coverage.trackingStartDateKey ||
+        store.coverage.trackingStartSource === 'unknown' ||
+        store.coverage.trackingStartDateKey > effectiveCycleStart)
+    ) {
+      nextCoverage = {
+        ...store.coverage,
+        trackingStartDateKey: effectiveCycleStart,
+        trackingStartSource: 'commitment_created',
+      };
+    }
+
     let withNew: PlanFoundationStore = {
       ...store,
       commitment: nextCommitment,
       pastCommitments,
+      coverage: nextCoverage,
     };
 
     const newHabitId = newStrategies[0]?.habitId ?? null;
@@ -6377,9 +6626,10 @@ export function adjustGoalCommitment(
       source: 'plan',
       habitId: newHabitId ?? undefined,
       title: 'Started a new focus',
-      note: prev
-        ? `Shifted from "${prev.summary}" to "${nextCommitment.summary}". Previous goal and history preserved.`
-        : `Set new focus: "${nextCommitment.summary}".`,
+      note:
+        prev && !isPrevPreviewFixture
+          ? `Shifted from "${prev.summary}" to "${nextCommitment.summary}". Previous goal and history preserved.`
+          : `Set new focus: "${nextCommitment.summary}".`,
       commitmentVersion: 1,
     }).store;
 
@@ -6399,7 +6649,8 @@ export function adjustGoalCommitment(
       (existingHabit &&
         ((input.minimumAction !== undefined &&
           (trimmedMinimum || undefined) !== existingHabit.minimumAction) ||
-          (trimmedFrequency && trimmedFrequency !== existingHabit.frequencyDescription)))
+          (trimmedFrequency && trimmedFrequency !== existingHabit.frequencyDescription) ||
+          (resolvedWhenCue && resolvedWhenCue !== existingHabit.cueTiming)))
   );
 
   if (wantsHabitSave) {
@@ -6413,13 +6664,15 @@ export function adjustGoalCommitment(
         : existingHabit?.minimumAction;
     const targetFrequency =
       trimmedFrequency || existingHabit?.frequencyDescription || 'At your own pace';
+    const targetCue = resolvedWhenCue ?? existingHabit?.cueTiming;
 
     const shouldUpdateHabit =
       !existingHabit ||
       targetLabel !== existingHabit.label ||
       targetRegular !== existingHabit.regularAction ||
       targetMinimum !== existingHabit.minimumAction ||
-      targetFrequency !== existingHabit.frequencyDescription;
+      targetFrequency !== existingHabit.frequencyDescription ||
+      targetCue !== existingHabit.cueTiming;
 
     if (shouldUpdateHabit) {
       const habitRes = confirmHabitStrategy(nextStore, {
@@ -6427,7 +6680,7 @@ export function adjustGoalCommitment(
         label: targetLabel,
         regularAction: targetRegular,
         minimumAction: targetMinimum,
-        cueTiming: existingHabit?.cueTiming,
+        cueTiming: targetCue,
         alternativeAction: existingHabit?.alternativeAction,
         frequencyDescription: targetFrequency,
         adjustmentKind: existingHabit ? 'made_smaller' : 'custom',
@@ -6458,13 +6711,23 @@ export function adjustGoalCommitment(
     status: latestPrev?.status === 'completed' ? 'active' : latestPrev?.status ?? 'active',
     lastEventKind: isInitialCreation ? 'started' : 'adjusted',
     reviewRequested: false,
-    confirmTrackingStartDateKey: input.dateKey,
+    confirmTrackingStartDateKey: resolvedCycleStartDateKey ?? input.dateKey,
     timestamp: nowIso,
   });
 
   const finalCommitment: PhaseCommitmentRecord = {
     ...upserted.commitment,
-    observationWindow: trimmedWindow,
+    whenCue: resolvedWhenCue,
+    whatYouDo: resolvedWhatYouDo,
+    movements: resolvedMovements,
+    durationMinutes: resolvedDurationMinutes,
+    seatedOnly: resolvedSeatedOnly,
+    observationWindow:
+      trimmedWindow ||
+      (resolvedCycleLengthDays ? `${resolvedCycleLengthDays} days` : upserted.commitment.observationWindow ?? null),
+    cycleLengthDays: resolvedCycleLengthDays,
+    cycleStartDateKey: resolvedCycleStartDateKey,
+    targetSessions: resolvedTargetSessions,
   };
 
   let finalStore: PlanFoundationStore = {
@@ -6575,6 +6838,7 @@ export function confirmGoalCompletion(
   input: {
     feeling?: GoalReviewFeeling;
     outsidePracticeNote?: string;
+    cycleSummary?: CompletedCycleSummarySnapshot | null;
     dateKey: string;
     timestamp?: string;
   }
@@ -6587,6 +6851,7 @@ export function confirmGoalCompletion(
     ...store.commitment,
     status: 'completed',
     completedAt: nowIso,
+    ...(input.cycleSummary !== undefined ? { completedCycleSummary: input.cycleSummary } : {}),
     reviewRequested: false,
     lastEventKind: 'completed',
     ...(input.feeling || trimmedNote
@@ -6629,10 +6894,15 @@ export function confirmGoalCompletion(
 export type CompletedGoalNextStepChoice = 'keep_rhythm' | 'build_a_little' | 'new_focus';
 
 /**
- * Applies the user's explicit post-completion next step choice:
- * - 'keep_rhythm': retains confirmed action amount unchanged, returns status to 'active' with lastEventKind 'kept'.
- * - 'build_a_little': applies user-confirmed gentle expansion (bumping version) with lastEventKind 'built'.
- * - 'new_focus': archives the completed commitment into pastCommitments and creates a fresh commitment.
+ * Applies the user's explicit post-completion next step choice after confirmation card approval:
+ * - 'keep_rhythm': archives the completed cycle into pastCommitments and creates a brand-new cycle
+ *   starting from its own start date with the confirmed rhythm.
+ * - 'build_a_little': archives the completed cycle into pastCommitments and creates a brand-new cycle
+ *   starting from its own start date with the user-confirmed gentle step-up.
+ * - 'new_focus': archives the completed cycle into pastCommitments and creates a fresh cycle with a new focus.
+ *
+ * All previous completions (Day 0 standalone first practice, archived cycle completions, and extra
+ * Restart sessions) remain untouched and isolated by their own IDs.
  */
 export function applyCompletedGoalNextStep(
   store: PlanFoundationStore,
@@ -6643,6 +6913,14 @@ export function applyCompletedGoalNextStep(
     nextRegularAction?: string;
     nextMinimumAction?: string;
     nextFrequencyDescription?: string;
+    nextWhenCue?: string | null;
+    nextWhatYouDo?: string | null;
+    nextMovements?: GoalMovementItem[] | null;
+    nextDurationMinutes?: number | null;
+    nextSeatedOnly?: boolean | null;
+    nextCycleLengthDays?: number | null;
+    nextCycleStartDateKey?: string | null;
+    nextTargetSessions?: number | null;
     newFocusSummary?: string;
     newFocusOriginalIntent?: string;
     dateKey: string;
@@ -6652,112 +6930,190 @@ export function applyCompletedGoalNextStep(
   if (!hasConfirmedPhaseCommitment(store.commitment)) return store;
   const nowIso = input.timestamp ?? new Date().toISOString();
   const prev = store.commitment;
+  const prevHabit = input.activeHabit ?? prev.strategies[0] ?? null;
 
-  if (input.choice === 'keep_rhythm') {
-    const nextCommitment: PhaseCommitmentRecord = {
-      ...prev,
-      status: 'active',
-      completedAt: null,
-      reviewRequested: false,
-      lastEventKind: 'kept',
-      updatedAt: nowIso,
+  // Archive the completed cycle so it always remains reviewable after the new cycle begins.
+  const archivedPrev: PhaseCommitmentRecord = {
+    ...prev,
+    status: 'completed',
+    completedAt: prev.completedAt ?? nowIso,
+  };
+  const existingPast = store.pastCommitments ?? [];
+  const pastCommitments = existingPast.some((c) => c.id === archivedPrev.id)
+    ? existingPast.map((c) => (c.id === archivedPrev.id ? archivedPrev : c))
+    : [archivedPrev, ...existingPast];
+
+  const effectiveCycleStart =
+    input.nextCycleStartDateKey && isValidLocalDateKey(input.nextCycleStartDateKey)
+      ? input.nextCycleStartDateKey.trim()
+      : isValidLocalDateKey(input.dateKey)
+      ? input.dateKey.trim()
+      : toLocalDateKey(new Date());
+
+  const resolvedCycleLengthDays =
+    typeof input.nextCycleLengthDays === 'number' &&
+    Number.isFinite(input.nextCycleLengthDays) &&
+    input.nextCycleLengthDays >= 1
+      ? Math.round(input.nextCycleLengthDays)
+      : prev.cycleLengthDays ?? 14;
+
+  const resolvedTargetSessions =
+    'nextTargetSessions' in input
+      ? typeof input.nextTargetSessions === 'number' &&
+        Number.isFinite(input.nextTargetSessions) &&
+        input.nextTargetSessions > 0
+        ? Math.round(input.nextTargetSessions)
+        : null
+      : prev.targetSessions ?? null;
+
+  const isNewFocus = input.choice === 'new_focus';
+  const nextSummary = isNewFocus
+    ? input.newFocusSummary?.trim() || 'A fresh movement focus'
+    : input.newFocusSummary?.trim() || prev.summary;
+
+  const nextWhatYouDo =
+    input.nextWhatYouDo !== undefined
+      ? input.nextWhatYouDo?.trim() || null
+      : input.nextRegularAction?.trim() || prev.whatYouDo || prevHabit?.regularAction || null;
+
+  const nextWhenCue =
+    input.nextWhenCue !== undefined
+      ? input.nextWhenCue?.trim() || null
+      : input.nextFrequencyDescription?.trim() || prev.whenCue || prevHabit?.cueTiming || null;
+
+  const nextMovements =
+    input.nextMovements !== undefined
+      ? input.nextMovements
+      : isNewFocus
+      ? null
+      : prev.movements ?? null;
+
+  const nextDurationMinutes =
+    input.nextDurationMinutes !== undefined
+      ? input.nextDurationMinutes
+      : isNewFocus
+      ? null
+      : prev.durationMinutes ?? null;
+
+  const nextSeatedOnly =
+    input.nextSeatedOnly !== undefined
+      ? input.nextSeatedOnly
+      : isNewFocus
+      ? null
+      : prev.seatedOnly ?? null;
+
+  const nextRegularAction =
+    input.nextRegularAction?.trim() || nextWhatYouDo || prevHabit?.regularAction || nextSummary;
+  const nextFrequencyDescription =
+    input.nextFrequencyDescription?.trim() ||
+    nextWhenCue ||
+    prevHabit?.frequencyDescription ||
+    'At your own pace';
+  const nextMinimumAction =
+    input.nextMinimumAction !== undefined
+      ? input.nextMinimumAction.trim() || undefined
+      : isNewFocus
+      ? undefined
+      : prevHabit?.minimumAction;
+
+  const nextHabitId = `habit::${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const nextStrategyRecord: ConfirmedActionStrategy = {
+    habitId: nextHabitId,
+    label: nextWhatYouDo || prevHabit?.label || nextRegularAction,
+    regularAction: nextRegularAction,
+    ...(nextMinimumAction ? { minimumAction: nextMinimumAction } : {}),
+    ...(nextWhenCue ? { cueTiming: nextWhenCue } : {}),
+    frequencyDescription: nextFrequencyDescription,
+    frequencyIsDescriptiveOnly: true,
+    version: 'v1',
+    confirmedAt: nowIso,
+  };
+
+  const nextStrategySummary =
+    input.nextStrategySummary?.trim() ||
+    ([nextWhatYouDo || nextRegularAction, nextWhenCue || nextFrequencyDescription]
+      .filter(Boolean)
+      .join(' · ') ||
+      null);
+
+  const uniqueNewId = `commitment::cycle::${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const nextCommitment: PhaseCommitmentRecord = {
+    id: uniqueNewId,
+    version: 1,
+    phaseId: prev.phaseId ?? 'start_small',
+    phaseName: prev.phaseName ?? 'Start small',
+    originalIntent: isNewFocus
+      ? input.newFocusOriginalIntent?.trim() || nextSummary
+      : prev.originalIntent ?? nextSummary,
+    summary: nextSummary,
+    strategySummary: nextStrategySummary,
+    strategies: [nextStrategyRecord],
+    status: 'active',
+    whenCue: nextWhenCue,
+    whatYouDo: nextWhatYouDo,
+    movements: nextMovements,
+    durationMinutes: nextDurationMinutes,
+    seatedOnly: nextSeatedOnly,
+    observationWindow: `${resolvedCycleLengthDays} days`,
+    cycleLengthDays: resolvedCycleLengthDays,
+    cycleStartDateKey: effectiveCycleStart,
+    targetSessions: resolvedTargetSessions,
+    completedAt: null,
+    completedCycleSummary: null,
+    reviewReflection: null,
+    lastEventKind:
+      input.choice === 'keep_rhythm'
+        ? 'kept'
+        : input.choice === 'build_a_little'
+        ? 'built'
+        : 'new_focus',
+    reviewRequested: false,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    source: 'user',
+  };
+
+  let nextCoverage = store.coverage;
+  if (
+    effectiveCycleStart &&
+    isValidLocalDateKey(effectiveCycleStart) &&
+    (!store.coverage.trackingStartDateKey ||
+      store.coverage.trackingStartSource === 'unknown' ||
+      store.coverage.trackingStartDateKey > effectiveCycleStart)
+  ) {
+    nextCoverage = {
+      ...store.coverage,
+      trackingStartDateKey: effectiveCycleStart,
+      trackingStartSource: 'commitment_created',
     };
-    const withKept: PlanFoundationStore = {
-      ...store,
-      commitment: nextCommitment,
-    };
-    return recordLifecycleEvent(withKept, {
-      type: 'strategy_adjustment',
-      dateKey: input.dateKey,
-      occurredAt: nowIso,
-      source: 'plan',
-      habitId: input.activeHabit?.habitId ?? prev.strategies[0]?.habitId,
-      title: 'Kept this rhythm',
-      note: 'Continuing with the same confirmed action amount.',
-      commitmentVersion: nextCommitment.version,
-      payload: { adjustmentKind: 'kept_rhythm' },
-    }).store;
   }
 
-  if (input.choice === 'build_a_little') {
-    let nextStore = store;
-    const habit = input.activeHabit ?? prev.strategies[0] ?? null;
-    const nextAction = input.nextRegularAction?.trim() || habit?.regularAction || '';
-    const nextFreq = input.nextFrequencyDescription?.trim() || habit?.frequencyDescription || '';
+  const withNextCycle: PlanFoundationStore = {
+    ...store,
+    commitment: nextCommitment,
+    pastCommitments,
+    coverage: nextCoverage,
+  };
 
-    if (habit && nextAction) {
-      nextStore = confirmHabitStrategy(nextStore, {
-        habitId: habit.habitId,
-        label: habit.label,
-        regularAction: nextAction,
-        minimumAction:
-          input.nextMinimumAction !== undefined
-            ? input.nextMinimumAction.trim() || undefined
-            : habit.minimumAction,
-        cueTiming: habit.cueTiming,
-        alternativeAction: habit.alternativeAction,
-        frequencyDescription: nextFreq || habit.frequencyDescription,
-        adjustmentKind: 'made_smaller',
-        adjustmentNote: `Built gently: ${habit.regularAction} → ${nextAction}`,
-        confirmTrackingStartDateKey: input.dateKey,
-        timestamp: nowIso,
-      }).store;
-    }
-
-    const latest = nextStore.commitment ?? prev;
-    const nextStrategyText =
-      input.nextStrategySummary?.trim() ||
-      (nextAction && nextFreq ? `${nextAction} · ${nextFreq}` : nextAction || latest.strategySummary || null);
-
-    const upserted = upsertPhaseCommitment(nextStore, {
-      phaseId: latest.phaseId,
-      phaseName: latest.phaseName,
-      originalIntent: latest.originalIntent,
-      summary: latest.summary,
-      strategySummary: nextStrategyText,
-      strategies: latest.strategies,
-      status: 'active',
-      lastEventKind: 'built',
-      reviewRequested: false,
-      confirmTrackingStartDateKey: input.dateKey,
-      timestamp: nowIso,
-    });
-
-    const clearedCompleted: PhaseCommitmentRecord = {
-      ...upserted.commitment,
-      observationWindow: latest.observationWindow ?? null,
-      completedAt: null,
-    };
-
-    return recordLifecycleEvent(
-      { ...upserted.store, commitment: clearedCompleted },
-      {
-        type: 'strategy_adjustment',
-        dateKey: input.dateKey,
-        occurredAt: nowIso,
-        source: 'plan',
-        habitId: habit?.habitId,
-        title: 'Built a little from completed goal',
-        note: nextStrategyText || latest.summary,
-        commitmentVersion: clearedCompleted.version,
-        payload: { adjustmentKind: 'build_a_little' },
-      }
-    ).store;
-  }
-
-  // new_focus: archive completed commitment and create a fresh commitment
-  const nextFocusSummary = input.newFocusSummary?.trim() || 'A fresh movement focus';
-  return adjustGoalCommitment(store, {
-    mode: 'new_direction',
-    summary: nextFocusSummary,
-    originalIntent: input.newFocusOriginalIntent?.trim() || nextFocusSummary,
-    strategySummary: input.nextStrategySummary?.trim() || null,
-    regularAction: input.nextRegularAction?.trim() || undefined,
-    minimumAction: input.nextMinimumAction?.trim() || undefined,
-    frequencyDescription: input.nextFrequencyDescription?.trim() || undefined,
-    observationWindow: null,
-    dateKey: input.dateKey,
-    timestamp: nowIso,
+  return recordLifecycleEvent(withNextCycle, {
+    type: isNewFocus ? 'new_commitment' : 'strategy_adjustment',
+    dateKey: effectiveCycleStart,
+    occurredAt: nowIso,
+    source: 'plan',
+    habitId: nextHabitId,
+    title:
+      input.choice === 'keep_rhythm'
+        ? 'Started next cycle · Kept rhythm'
+        : input.choice === 'build_a_little'
+        ? 'Started next cycle · Built a little'
+        : 'Started a new focus',
+    note: nextStrategySummary || nextSummary,
+    commitmentVersion: 1,
+    payload: {
+      adjustmentKind: input.choice,
+      archivedCommitmentId: archivedPrev.id,
+      newCommitmentId: uniqueNewId,
+    },
   }).store;
 }
 

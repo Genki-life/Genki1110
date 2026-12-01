@@ -38,8 +38,16 @@ export interface WherePreference {
   places: PreferencePlace[];
 }
 
+export type GenkiActivityCategoryKey =
+  | 'breathing'
+  | 'flexibility'
+  | 'taichi'
+  | 'yoga'
+  | 'energyrelease'
+  | 'walking';
+
 export interface ActivitiesPreference {
-  /** Activity keys matching WorkoutActivityIcon keys (e.g. 'walking', 'cycling', 'yoga', 'strength') */
+  /** Genki Level-1 movement category keys matching WorkoutActivityIcon keys */
   selected: string[];
 }
 
@@ -78,20 +86,83 @@ const LEGACY_MEMORY_STORAGE_KEYS = [
 ];
 
 export const COMMON_PREFERENCE_ACTIVITIES: ReadonlyArray<{
-  key: string;
+  key: GenkiActivityCategoryKey;
   label: string;
   iconKey: string;
 }> = [
-  { key: 'walking', label: 'Walking', iconKey: 'walking' },
-  { key: 'cycling', label: 'Cycling', iconKey: 'cycling' },
-  { key: 'yoga', label: 'Yoga', iconKey: 'yoga' },
-  { key: 'strength', label: 'Strength', iconKey: 'strength' },
-  { key: 'running', label: 'Running', iconKey: 'running' },
-  { key: 'stretching', label: 'Stretching', iconKey: 'flexibility' },
-  { key: 'hiking', label: 'Hiking', iconKey: 'hiking' },
-  { key: 'pilates', label: 'Pilates', iconKey: 'pilates' },
-  { key: 'swimming', label: 'Swimming', iconKey: 'swimming' },
+  { key: 'breathing', label: 'Breath & Mindfulness', iconKey: 'breathing' },
+  { key: 'flexibility', label: 'Stretch & Release', iconKey: 'flexibility' },
+  { key: 'taichi', label: 'Tai Chi & Mindful Movement', iconKey: 'taiChi' },
+  { key: 'yoga', label: 'Yoga & Gentle Strength', iconKey: 'yoga' },
+  { key: 'energyrelease', label: 'Energy & Release', iconKey: 'energyRelease' },
+  { key: 'walking', label: 'Everyday Movement & Play', iconKey: 'walking' },
 ];
+
+/**
+ * Migrates legacy movement-type preference keys/labels into Genki's 6 Level-1 categories.
+ * Only unambiguously categorizable options are migrated; ambiguous/unrelated options return null.
+ */
+export function mapLegacyActivityToGenkiCategory(
+  raw: string
+): GenkiActivityCategoryKey | null {
+  const clean = raw.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!clean) return null;
+
+  if (
+    clean === 'breathing' ||
+    clean === 'breath' ||
+    clean === 'breathwork' ||
+    clean === 'breath & mindfulness' ||
+    clean === 'mindful breathing'
+  ) {
+    return 'breathing';
+  }
+
+  if (
+    clean === 'flexibility' ||
+    clean === 'stretch' ||
+    clean === 'stretching' ||
+    clean === 'mobility' ||
+    clean === 'stretch & release'
+  ) {
+    return 'flexibility';
+  }
+
+  if (
+    clean === 'taichi' ||
+    clean === 'tai chi' ||
+    clean === 'tai_chi' ||
+    clean === 'tai-chi' ||
+    clean === 'tai chi & mindful movement'
+  ) {
+    return 'taichi';
+  }
+
+  if (clean === 'yoga' || clean === 'yoga & gentle strength') {
+    return 'yoga';
+  }
+
+  if (
+    clean === 'energyrelease' ||
+    clean === 'energy_release' ||
+    clean === 'energy-release' ||
+    clean === 'energy & release'
+  ) {
+    return 'energyrelease';
+  }
+
+  if (
+    clean === 'walking' ||
+    clean === 'walk' ||
+    clean === 'everyday movement & play' ||
+    clean === 'everyday_movement' ||
+    clean === 'everyday movement'
+  ) {
+    return 'walking';
+  }
+
+  return null;
+}
 
 export const PLACE_OPTIONS: ReadonlyArray<{
   key: PreferencePlace;
@@ -245,6 +316,11 @@ export function formatWhereConfirmation(pref: WherePreference): string {
 }
 
 export function getActivityLabel(key: string): string {
+  const mapped = mapLegacyActivityToGenkiCategory(key);
+  if (mapped) {
+    const match = COMMON_PREFERENCE_ACTIVITIES.find((a) => a.key === mapped);
+    if (match) return match.label;
+  }
   const clean = key.trim().toLowerCase();
   const match = COMMON_PREFERENCE_ACTIVITIES.find(
     (a) => a.key === clean || a.label.toLowerCase() === clean
@@ -254,6 +330,11 @@ export function getActivityLabel(key: string): string {
 }
 
 export function getActivityIconKey(key: string): string {
+  const mapped = mapLegacyActivityToGenkiCategory(key);
+  if (mapped) {
+    const match = COMMON_PREFERENCE_ACTIVITIES.find((a) => a.key === mapped);
+    if (match) return match.iconKey;
+  }
   const clean = key.trim().toLowerCase();
   const match = COMMON_PREFERENCE_ACTIVITIES.find(
     (a) => a.key === clean || a.label.toLowerCase() === clean
@@ -349,7 +430,11 @@ export function inferPreferenceKind(item: PreferenceItem): PreferenceKind {
   if (/\b(at home|outdoors|outdoor|gym|where)\b/.test(haystack)) {
     return 'where';
   }
-  if (/\b(walk|walking|cycling|bike|yoga|strength|stretch|stretching|pilates|hiking|swimming|activities)\b/.test(haystack)) {
+  if (
+    /\b(walk|walking|cycling|bike|yoga|strength|stretch|stretching|mobility|pilates|hiking|swimming|breathing|breathwork|tai\s*chi|taichi|energy\s*&\s*release|everyday\s*movement|activities)\b/.test(
+      haystack
+    )
+  ) {
     return 'activities';
   }
   return 'custom';
@@ -435,11 +520,18 @@ export function hydrateStructuredPreference(item: PreferenceItem): PreferenceIte
   }
 
   if (kind === 'activities' && !item.activities) {
-    const selected: string[] = [];
-    for (const act of COMMON_PREFERENCE_ACTIVITIES) {
-      const stem = act.key === 'walking' ? 'walk' : act.key === 'cycling' ? 'cycl|bike' : act.key === 'running' ? 'run' : act.key === 'stretching' ? 'stretch' : act.key === 'hiking' ? 'hik' : act.key === 'swimming' ? 'swim' : act.key;
-      if (new RegExp(`\\b(${stem})`, 'i').test(lower)) {
-        selected.push(act.key);
+    const selected: GenkiActivityCategoryKey[] = [];
+    const categoryMatchers: Array<{ key: GenkiActivityCategoryKey; pattern: RegExp }> = [
+      { key: 'breathing', pattern: /\b(breath\s*&\s*mindfulness|breathwork|breathing)\b/i },
+      { key: 'flexibility', pattern: /\b(stretch\s*&\s*release|stretch|stretching|mobility)\b/i },
+      { key: 'taichi', pattern: /\b(tai\s*chi\s*&\s*mindful\s*movement|tai\s*chi|taichi)\b/i },
+      { key: 'yoga', pattern: /\b(yoga\s*&\s*gentle\s*strength|yoga)\b/i },
+      { key: 'energyrelease', pattern: /\b(energy\s*&\s*release|energyrelease)\b/i },
+      { key: 'walking', pattern: /\b(everyday\s*movement\s*&\s*play|walk|walking)\b/i },
+    ];
+    for (const { key, pattern } of categoryMatchers) {
+      if (pattern.test(lower)) {
+        selected.push(key);
       }
     }
     return { ...item, prefKind: 'activities', activities: { selected } };
@@ -567,15 +659,15 @@ export function createPreviewDefaultPreferences(): PreferenceItem[] {
       id: 'pref-activities',
       category: 'feels_right',
       title: 'Activities',
-      summary: 'Walking, Cycling, Yoga',
+      summary: 'Everyday Movement & Play, Stretch & Release, Yoga & Gentle Strength',
       learnedFrom: 'Saved by you.',
       howItHelps: 'Leans toward movement styles you enjoy.',
       updatedAt: 'Saved',
       isConfirmed: true,
       source: 'user_explicit',
-      shortTag: 'Walking, Cycling, Yoga',
+      shortTag: 'Everyday Movement & Play, Stretch & Release, Yoga & Gentle Strength',
       prefKind: 'activities',
-      activities: { selected: ['walking', 'cycling', 'yoga'] },
+      activities: { selected: ['walking', 'flexibility', 'yoga'] },
     },
     ...PROTOTYPE_DEMO_PREFERENCES.map((item) => ({ ...item })),
   ];
@@ -765,7 +857,8 @@ function normalizeActivities(raw: unknown): ActivitiesPreference | undefined {
   if (!Array.isArray(obj.selected)) return undefined;
   const valid = obj.selected
     .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-    .map((s) => s.trim().toLowerCase());
+    .map((s) => mapLegacyActivityToGenkiCategory(s))
+    .filter((s): s is GenkiActivityCategoryKey => s !== null);
   return { selected: Array.from(new Set(valid)) };
 }
 
@@ -853,7 +946,16 @@ export function normalizePreferenceItem(raw: unknown): PreferenceItem | null {
     avoidActivity: normalizeAvoidActivity(obj.avoidActivity),
   };
 
-  return hydrateStructuredPreference(base);
+  const hydrated = hydrateStructuredPreference(base);
+  if (hydrated.prefKind === 'activities' && hydrated.activities) {
+    const formatted = formatActivitiesValue(hydrated.activities);
+    return {
+      ...hydrated,
+      summary: formatted,
+      shortTag: hydrated.activities.selected.length > 0 ? formatted : undefined,
+    };
+  }
+  return hydrated;
 }
 
 function getStorageKey(previewProfileId?: string | null): string {
@@ -876,7 +978,7 @@ export function loadPreferences(previewProfileId?: string | null): PreferenceIte
             .map(normalizePreferenceItem)
             .filter((item): item is PreferenceItem => item !== null);
           const { items, changed } = sanitizeLegacySeedPreferences(normalized);
-          if (changed) {
+          if (changed || JSON.stringify(items) !== JSON.stringify(parsed)) {
             savePreferences(items, previewProfileId);
           }
           return items;

@@ -8,7 +8,6 @@ import {
   Sparkles,
   Heart,
   Moon,
-  Flame,
   Footprints,
   X,
   Check,
@@ -22,7 +21,8 @@ import {
   ArrowUp,
   CornerDownRight,
   Pencil,
-  Plus
+  Plus,
+  Info
 } from 'lucide-react';
 import { HandwrittenGoalText } from './HandwrittenGoalText';
 import { PreferencesInlineView } from './PreferencesInlineView';
@@ -65,6 +65,14 @@ import {
   PLAN_REVIEW_PREVIEW_PROFILE_ID,
 } from '../utils/previewRuntime';
 import { computeCycleRhythmModel } from '../utils/cycleRhythmModel';
+import {
+  isHealthKitAvailable,
+  loadAppleHealthConnected,
+  manageAppleHealthAccess,
+  requestAppleHealthAuthorization,
+  saveAppleHealthConnected,
+} from '../utils/appleHealthBridge';
+import { CycleRhythmCard } from './CycleRhythmCard';
 import { WorkoutActivityIcon, getWorkoutDisplayLabel } from './WorkoutActivityIcon';
 import { ActivityRecordRow } from './ActivityRecordRow';
 import { YourJourneyView, type JourneyActionResult } from './YourJourneyView';
@@ -84,6 +92,7 @@ import {
 } from './GoalNovaConversation';
 import {
   AdjustGoalCommitmentInput,
+  CompletedCycleSummarySnapshot,
   ConfirmedActionStrategy,
   DEFAULT_HABIT_EASE_QUESTION_ID,
   GoalReviewFeeling,
@@ -136,7 +145,6 @@ import {
   PreferenceItem,
   deriveShortPreferenceTag,
   formatAsCheckQuestion,
-  getConfirmedPreferenceTags,
   getPreferenceDisplayRow,
   inferPreferenceKind,
   loadPreferences,
@@ -144,12 +152,19 @@ import {
 } from '../utils/preferencesStore';
 import {
   type PlanDebugDirective,
+  buildCycleDebugStore,
   buildDebugPreferences,
 } from '../utils/debugScenarios';
 import type {
   PlanNovaChatRequest,
   PlanNovaCommitResult,
 } from './PlanNovaChatWidgets';
+import {
+  buildGoalDraftFromCommitment,
+  createDefaultFirstGoalDraft,
+  type GoalDraftValues,
+} from './FirstGoalNovaConversation';
+import type { CycleReviewNovaMode } from './CycleReviewNovaConversation';
 import type { StructuredPreferenceSavePayload } from './PreferenceNovaConversation';
 import type { CompletedGoalNextStepChoice } from '../utils/planDataFoundation';
 
@@ -478,41 +493,6 @@ interface MemoryChatMessage {
   proposalAccepted?: boolean;
 }
 
-// --- E. Health Data Metrics (Unconnected empty definitions — never fabricated) ---
-interface HealthMetricDefinition {
-  id: string;
-  name: string;
-  unit: string;
-  icon: React.ElementType;
-}
-
-const HEALTH_METRICS_DEFINITIONS: HealthMetricDefinition[] = [
-  {
-    id: 'rhr',
-    name: 'Resting heart rate',
-    unit: 'bpm',
-    icon: Heart,
-  },
-  {
-    id: 'sleep',
-    name: 'Sleep duration',
-    unit: 'hours',
-    icon: Moon,
-  },
-  {
-    id: 'energy',
-    name: 'Active energy',
-    unit: 'kcal',
-    icon: Flame,
-  },
-  {
-    id: 'steps',
-    name: 'Daily steps',
-    unit: 'steps',
-    icon: Footprints,
-  },
-];
-
 // ============================================================================
 // 2. MAIN COMPONENT: PLAN VIEW (MERGED MY PLAN + MEMORY)
 // ============================================================================
@@ -535,10 +515,12 @@ interface MyPlanViewProps {
   onNavigateToToday?: () => void;
   isNovaChatOpen?: boolean;
   onOpenPlanNovaChat?: (request: PlanNovaChatRequest) => void;
+  onClosePlanNovaChat?: () => void;
   onOverlayChange?: (hasOverlay: boolean) => void;
   onPreferencesChange?: (items: PreferenceItem[]) => void;
   isDebugMode?: boolean;
   debugDirective?: PlanDebugDirective | null;
+  setFocusTriggerToken?: number;
 }
 
 
@@ -566,6 +548,9 @@ const GENKI_PLAN_UI_STYLES = `
 .genki-plan-section-chevron-btn {width:44px;height:44px;min-width:44px;min-height:44px;padding:0;margin:-9px -14px -9px 0;border:0;border-radius:999px;background:transparent;color:#706A7C;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;cursor:pointer;touch-action:manipulation;transition:color 140ms ease,background-color 140ms ease,opacity 140ms ease;}
 .genki-plan-section-chevron-btn:hover {color:#514879;background:rgba(119,112,182,0.08);}
 .genki-plan-section-chevron-btn:active {opacity:.72;}
+.genki-plan-section-info-btn {width:44px;height:44px;min-width:44px;min-height:44px;padding:0;margin:-9px -13px -9px 0;border:0;border-radius:999px;background:transparent;color:#706A7C;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;cursor:pointer;touch-action:manipulation;transition:color 140ms ease,background-color 140ms ease,opacity 140ms ease;}
+.genki-plan-section-info-btn:hover {color:#514879;background:rgba(119,112,182,0.08);}
+.genki-plan-section-info-btn:active {opacity:.72;}
 .genki-plan-section-date-chevron-btn {min-height:44px;min-width:44px;padding:0 14px 0 8px;margin:-9px -14px -9px 0;border:0;border-radius:12px;background:transparent;color:#706A7C;font-size:13px;font-weight:400;line-height:18px;font-variant-numeric:tabular-nums;white-space:nowrap;display:inline-flex;align-items:center;justify-content:flex-end;gap:4px;flex-shrink:0;cursor:pointer;touch-action:manipulation;transition:color 140ms ease,background-color 140ms ease,opacity 140ms ease;}
 .genki-plan-section-date-chevron-btn:hover {color:#514879;background:rgba(119,112,182,0.08);}
 .genki-plan-section-date-chevron-btn:active {opacity:.72;}
@@ -577,10 +562,11 @@ const GENKI_PLAN_UI_STYLES = `
 .genki-plan-meta {font-size:13px;font-weight:400;line-height:18px;color:#706A7C;}
 .genki-plan-row-title {font-size:15px;font-weight:600;line-height:22px;color:#302D3D;}
 .genki-plan-activity-count {font-size:13px;font-weight:400;line-height:18px;color:#706A7C;text-align:right;font-variant-numeric:tabular-nums;}
-.genki-plan-metric-row {display:inline-flex;align-items:baseline;gap:5px;font-variant-numeric:tabular-nums;}
-.genki-plan-metric-value {font-size:36px;font-weight:600;line-height:40px;letter-spacing:-0.025em;color:#302D3D;font-variant-numeric:tabular-nums;}
-.genki-plan-metric-denom {font-size:20px;font-weight:500;line-height:24px;color:#8B8498;font-variant-numeric:tabular-nums;}
-.genki-plan-metric-caption {font-size:13px;font-weight:400;line-height:18px;color:#706A7C;}
+.genki-plan-week-metrics {margin-top:12px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));column-gap:12px;row-gap:8px;align-items:start;width:100%;}
+.genki-plan-week-metric-item {display:flex;flex-direction:column;align-items:flex-start;min-width:0;text-align:left;}
+.genki-plan-week-metric-value {font-size:32px;font-weight:600;line-height:36px;letter-spacing:-0.025em;color:#302D3D;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.genki-plan-week-metric-value-unknown {color:#8B8498;}
+.genki-plan-week-metric-label {margin-top:4px;font-size:12px;font-weight:400;line-height:17px;color:#706A7C;white-space:normal;overflow-wrap:break-word;}
 .genki-plan-week-track {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));height:60px;align-items:center;}
 .genki-plan-week-day {display:flex;flex-direction:column;align-items:center;justify-content:center;height:60px;min-width:0;}
 .genki-plan-week-day-btn {display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%;height:60px;min-height:44px;min-width:0;padding:0;border:1px solid transparent;border-radius:12px;background:transparent;cursor:pointer;touch-action:manipulation;transition:background-color 140ms ease,border-color 140ms ease,opacity 140ms ease;}
@@ -601,7 +587,7 @@ const GENKI_PLAN_UI_STYLES = `
 .genki-plan-week-dash-rest {width:8px;height:2px;border-radius:999px;background:#B0A9BE;display:block;}
 .genki-plan-week-unknown-mark {font-size:10px;font-weight:600;line-height:10px;color:#9A93A8;font-variant-numeric:tabular-nums;display:inline-flex;align-items:center;justify-content:center;}
 .genki-plan-workout-icon-row {margin-top:16px;min-height:24px;display:flex;flex-wrap:wrap;align-items:center;column-gap:16px;row-gap:10px;}
-.genki-plan-workout-icon-item {display:inline-flex;align-items:center;gap:6px;padding:0;border:0;background:transparent;color:#625A76;}
+.genki-plan-workout-icon-item {display:inline-flex;align-items:center;gap:5px;padding:0;border:0;background:transparent;color:#625A76;white-space:nowrap;}
 .genki-plan-workout-icon-count {font-size:15px;font-weight:500;line-height:20px;color:#514879;font-variant-numeric:tabular-nums;}
 .genki-plan-rhythm-graphic-canvas {position:relative;margin-top:12px;width:100%;height:152px;border-radius:18px;background:linear-gradient(180deg,rgba(244,240,252,0.78) 0%,rgba(248,246,253,0.44) 100%);border:1px solid rgba(119,112,182,0.11);overflow:hidden;user-select:none;}
 .genki-plan-rhythm-node-btn {position:absolute;min-width:44px;min-height:44px;padding:0;border:0;border-radius:12px;background:transparent;cursor:pointer;touch-action:manipulation;z-index:1;transition:background-color 140ms ease;}
@@ -672,11 +658,6 @@ const GENKI_PLAN_UI_STYLES = `
 .genki-plan-control-secondary:not(:disabled):hover {background:#E4E2F1;}
 .genki-plan-control-icon {width:44px;height:44px;min-width:44px;min-height:44px;padding:0;flex-shrink:0;border-radius:999px;background:#F2F2F7;display:inline-flex;align-items:center;justify-content:center;}
 .genki-plan-control-icon svg {width:20px;height:20px;}
-.genki-plan-last-week-metrics {margin-top:12px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px;row-gap:8px;align-items:start;}
-.genki-plan-last-week-metric-item {display:flex;flex-direction:column;min-width:0;}
-.genki-plan-last-week-metric-value {font-size:32px;font-weight:600;line-height:36px;letter-spacing:-0.025em;color:#302D3D;font-variant-numeric:tabular-nums;}
-.genki-plan-last-week-metric-value-unknown {color:#8B8498;}
-.genki-plan-last-week-metric-label {margin-top:4px;font-size:12px;font-weight:400;line-height:17px;color:#706A7C;}
 .genki-plan-feedback-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;}
 @media (max-width: 359px) {.genki-plan-feedback-grid {grid-template-columns:1fr;}}
 .genki-plan-control-feedback {width:100%;min-width:0;min-height:56px;padding:10px 8px;border-radius:12px;border:1px solid transparent;background:#F1EFF6;color:#615B73;font-size:14px;font-weight:500;line-height:18px;display:flex;align-items:center;justify-content:center;text-align:center;white-space:normal;overflow-wrap:break-word;}
@@ -688,7 +669,7 @@ const GENKI_PLAN_UI_STYLES = `
 .genki-plan-feedback-hint {margin-top:8px;font-size:12px;font-weight:400;line-height:17px;color:#706A7C;white-space:normal;overflow-wrap:break-word;}
 .genki-plan-screen [aria-label="Additional plan sections"] > button {min-height:56px;}
 .genki-plan-screen [id$="progress"] {font-variant-numeric:tabular-nums;}
-@media(prefers-reduced-motion:reduce) {.genki-plan-control,.genki-plan-text-action,.genki-plan-header-goal-btn,.genki-plan-header-inline-pencil,.genki-plan-section-chevron-btn,.genki-plan-section-date-chevron-btn,.genki-plan-week-day-btn,.genki-plan-workout-icon-item,.genki-plan-rhythm-node-btn,.genki-plan-rhythm-node-label,.genki-plan-rhythm-journey-btn,.genki-plan-week-row,.genki-plan-workout-row,.genki-plan-week-nav-btn,.genki-plan-week-back-btn,.genki-plan-view-all-btn,.genki-plan-phase-row,.genki-plan-control-feedback,.genki-plan-progress-fill {transition:none;} .genki-plan-week-content-fade {animation:none;}}
+@media(prefers-reduced-motion:reduce) {.genki-plan-control,.genki-plan-text-action,.genki-plan-header-goal-btn,.genki-plan-header-inline-pencil,.genki-plan-section-chevron-btn,.genki-plan-section-info-btn,.genki-plan-section-date-chevron-btn,.genki-plan-week-day-btn,.genki-plan-workout-icon-item,.genki-plan-rhythm-node-btn,.genki-plan-rhythm-node-label,.genki-plan-rhythm-journey-btn,.genki-plan-week-row,.genki-plan-workout-row,.genki-plan-week-nav-btn,.genki-plan-week-back-btn,.genki-plan-view-all-btn,.genki-plan-phase-row,.genki-plan-control-feedback,.genki-plan-progress-fill {transition:none;} .genki-plan-week-content-fade {animation:none;}}
 `;
 
 const GENKI_PLAN_STYLE_EL_ID = 'genki-plan-ui-styles';
@@ -725,6 +706,44 @@ const PRIMARY_WEEKLY_FIT_DISPLAY: Record<
   },
 };
 
+interface WeekSummaryMetricCell {
+  key: 'active_days' | 'tasks_completed' | 'minutes_completed';
+  valueId: string;
+  value: number;
+  label: string;
+  isUnknown?: boolean;
+  unknownReason?: string;
+}
+
+function WeekSummaryMetricsGrid({
+  containerId,
+  cells,
+}: {
+  containerId: string;
+  cells: [WeekSummaryMetricCell, WeekSummaryMetricCell, WeekSummaryMetricCell];
+}) {
+  return (
+    <div id={containerId} className="genki-plan-week-metrics">
+      {cells.map((cell) => (
+        <div key={cell.key} className="genki-plan-week-metric-item">
+          <span
+            id={cell.valueId}
+            data-metric-key={cell.key}
+            data-coverage-unknown={cell.isUnknown ? 'true' : 'false'}
+            aria-label={cell.isUnknown ? cell.unknownReason : undefined}
+            className={`genki-plan-week-metric-value ${
+              cell.isUnknown ? 'genki-plan-week-metric-value-unknown' : ''
+            }`}
+          >
+            {cell.isUnknown ? '—' : cell.value}
+          </span>
+          <span className="genki-plan-week-metric-label">{cell.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function MyPlanView({
   phoneFrameRef,
   isActive = true,
@@ -743,12 +762,64 @@ export function MyPlanView({
   onNavigateToToday,
   isNovaChatOpen = false,
   onOpenPlanNovaChat,
+  onClosePlanNovaChat,
   onOverlayChange,
   onPreferencesChange,
   isDebugMode = false,
   debugDirective = null,
+  setFocusTriggerToken = 0,
 }: MyPlanViewProps) {
   const [debugHealthConnected, setDebugHealthConnected] = useState<boolean>(false);
+  const [appleHealthConnected, setAppleHealthConnected] = useState<boolean>(() =>
+    loadAppleHealthConnected(previewProfileId)
+  );
+  const [isAuthorizingHealth, setIsAuthorizingHealth] = useState<boolean>(false);
+  const [healthAuthError, setHealthAuthError] = useState<string | null>(null);
+  const healthKitAvailable = isHealthKitAvailable();
+  const isEffectiveHealthConnected = isDebugMode
+    ? debugHealthConnected
+    : healthKitAvailable && appleHealthConnected;
+
+  const handleConnectAppleHealth = async () => {
+    if (!healthKitAvailable || isAuthorizingHealth) return;
+    setHealthAuthError(null);
+    setIsAuthorizingHealth(true);
+    try {
+      const res = await requestAppleHealthAuthorization();
+      if (res.ok && res.connected) {
+        setAppleHealthConnected(true);
+        saveAppleHealthConnected(true, previewProfileId);
+        if (isDebugMode) setDebugHealthConnected(true);
+      } else if (!res.ok) {
+        setHealthAuthError('Could not open Apple Health permissions.');
+      }
+    } catch {
+      setHealthAuthError('Could not connect to Apple Health. Try again.');
+    } finally {
+      setIsAuthorizingHealth(false);
+    }
+  };
+
+  const handleManageAppleHealth = async () => {
+    if (!healthKitAvailable || isAuthorizingHealth) return;
+    setHealthAuthError(null);
+    setIsAuthorizingHealth(true);
+    try {
+      const res = await manageAppleHealthAccess();
+      if (res.ok && typeof res.connected === 'boolean') {
+        setAppleHealthConnected(res.connected);
+        saveAppleHealthConnected(res.connected, previewProfileId);
+        if (isDebugMode) setDebugHealthConnected(res.connected);
+      } else if (!res.ok) {
+        setHealthAuthError('Could not open Apple Health settings.');
+      }
+    } catch {
+      setHealthAuthError('Could not open Apple Health settings. Try again.');
+    } finally {
+      setIsAuthorizingHealth(false);
+    }
+  };
+
   const [debugPreferencesDraftMode, setDebugPreferencesDraftMode] = useState<'saved' | 'unsaved' | null>(null);
   const [debugPreferencesDraftNonce, setDebugPreferencesDraftNonce] = useState<number>(0);
   const lastAppliedDebugNonceRef = useRef<number>(0);
@@ -858,7 +929,6 @@ export function MyPlanView({
   const [selectedModule, setSelectedModule] = useState<SecondaryModuleType>(null);
   const [goalSheetInitialMode, setGoalSheetInitialMode] = useState<GoalDetailSubMode>('overview');
   const [goalSheetActiveMode, setGoalSheetActiveMode] = useState<GoalDetailSubMode>('overview');
-  const [goalScrollToRhythmNonce, setGoalScrollToRhythmNonce] = useState<number>(0);
   const [goalOpenedDirectlyForAdjust, setGoalOpenedDirectlyForAdjust] = useState<boolean>(false);
   const [historyReturnModule, setHistoryReturnModule] = useState<'plan' | 'journey' | 'weekly_review'>('plan');
   const planScrollRef = useRef<HTMLDivElement | null>(null);
@@ -935,14 +1005,6 @@ export function MyPlanView({
     setGoalSheetInitialMode('overview');
     setGoalSheetActiveMode('overview');
     setGoalOpenedDirectlyForAdjust(false);
-    openSecondaryModule('goal', 'plan');
-  }, [openSecondaryModule]);
-
-  const openGoalAtCycleRhythm = useCallback(() => {
-    setGoalSheetInitialMode('overview');
-    setGoalSheetActiveMode('overview');
-    setGoalOpenedDirectlyForAdjust(false);
-    setGoalScrollToRhythmNonce((n) => n + 1);
     openSecondaryModule('goal', 'plan');
   }, [openSecondaryModule]);
 
@@ -1069,6 +1131,7 @@ export function MyPlanView({
   const [selectedMemory, setSelectedMemory] = useState<PreferenceItem | null>(null);
   const [memoryToDelete, setMemoryToDelete] = useState<PreferenceItem | null>(null);
   const [isMemoryInfoModalOpen, setIsMemoryInfoModalOpen] = useState<boolean>(false);
+  const [isCycleInfoModalOpen, setIsCycleInfoModalOpen] = useState<boolean>(false);
   const [isPrefFormOpen, setIsPrefFormOpen] = useState<boolean>(false);
   const [prefFormEditingId, setPrefFormEditingId] = useState<string | null>(null);
   const [prefDraftTitle, setPrefDraftTitle] = useState<string>('');
@@ -1094,6 +1157,7 @@ export function MyPlanView({
     selectedMemory !== null ||
     memoryToDelete !== null ||
     isMemoryInfoModalOpen ||
+    isCycleInfoModalOpen ||
     isPrefFormOpen ||
     isMemoryChatOpen;
 
@@ -1106,6 +1170,37 @@ export function MyPlanView({
       onOverlayChange?.(false);
     };
   }, [onOverlayChange]);
+
+  const openCycleInfoModal = useCallback(() => {
+    if (planScrollRef.current) {
+      savedPlanScrollTopRef.current = planScrollRef.current.scrollTop;
+    }
+    setIsCycleInfoModalOpen(true);
+  }, []);
+
+  const closeCycleInfoModal = useCallback(() => {
+    setIsCycleInfoModalOpen(false);
+    const targetTop = savedPlanScrollTopRef.current;
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        if (planScrollRef.current) {
+          planScrollRef.current.scrollTop = targetTop;
+        }
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isCycleInfoModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeCycleInfoModal();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isCycleInfoModalOpen, closeCycleInfoModal]);
 
   // Scroll chat containers to bottom
   useEffect(() => {
@@ -1399,7 +1494,7 @@ export function MyPlanView({
     [deviceToday.year, deviceToday.month, deviceToday.day]
   );
 
-  const currentCycleModel = useMemo(
+  const realCycleModel = useMemo(
     () =>
       computeCycleRhythmModel(
         effectivePlanStore,
@@ -1408,6 +1503,114 @@ export function MyPlanView({
       ),
     [effectivePlanStore, hasConfirmedCommitment, effectiveCommitment, referenceTodayDate]
   );
+
+  // Display-only 28-day simulated cycle when no real cycle exists yet (never persisted to history/storage)
+  const isShowingPreviewCycle = !realCycleModel.hasCycle;
+  const displayedCycleModel = useMemo(() => {
+    if (realCycleModel.hasCycle) {
+      return realCycleModel;
+    }
+    const previewStore = buildCycleDebugStore('standard', referenceTodayDate);
+    return computeCycleRhythmModel(previewStore, previewStore.commitment, referenceTodayDate);
+  }, [realCycleModel, referenceTodayDate]);
+
+  // Cycle review inline state (never auto-completes; user confirms explicitly)
+  const [isCycleReviewOpen, setIsCycleReviewOpen] = useState<boolean>(false);
+  const [decidedLaterCycleId, setDecidedLaterCycleId] = useState<string | null>(null);
+  const [completedDecideLaterAckId, setCompletedDecideLaterAckId] = useState<string | null>(null);
+  const [isPastCyclesExpanded, setIsPastCyclesExpanded] = useState<boolean>(false);
+  const cycleSectionRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    setIsCycleReviewOpen(false);
+    setDecidedLaterCycleId(null);
+    setCompletedDecideLaterAckId(null);
+  }, [effectiveCommitment?.id]);
+
+  const formatCycleDateRange = useCallback(
+    (startKey?: string | null, endKey?: string | null): string | null => {
+      if (!startKey || !endKey) return null;
+      const startDate = parseLocalDateKey(startKey);
+      const endDate = parseLocalDateKey(endKey);
+      if (!startDate || !endDate) return `${startKey} – ${endKey}`;
+      return `${formatShortMonthDay(startDate)} – ${formatShortMonthDay(endDate)}`;
+    },
+    []
+  );
+
+  const isGoalConfirmedCompleted = Boolean(
+    hasConfirmedCommitment && effectiveCommitment?.status === 'completed'
+  );
+  const isCycleReviewActiveGoal = Boolean(
+    hasConfirmedCommitment && effectiveCommitment && effectiveCommitment.status !== 'completed'
+  );
+  const isCycleExpired = Boolean(
+    isCycleReviewActiveGoal && realCycleModel.hasCycle && realCycleModel.isCycleEnded
+  );
+  const isCycleTargetReached = Boolean(
+    isCycleReviewActiveGoal &&
+      realCycleModel.hasCycle &&
+      typeof realCycleModel.targetSessions === 'number' &&
+      realCycleModel.targetSessions > 0 &&
+      typeof realCycleModel.completedSessions === 'number' &&
+      realCycleModel.completedSessions >= realCycleModel.targetSessions
+  );
+  const shouldPromptCycleReview = Boolean(
+    (isCycleExpired || isCycleTargetReached) &&
+      effectiveCommitment?.id &&
+      decidedLaterCycleId !== effectiveCommitment.id
+  );
+  const isCycleDay7OrLater = Boolean(
+    isCycleReviewActiveGoal &&
+      realCycleModel.hasCycle &&
+      typeof realCycleModel.elapsedDays === 'number' &&
+      realCycleModel.elapsedDays >= 7
+  );
+
+  const isCycleGapReturn = useMemo(() => {
+    if (!isCycleReviewActiveGoal || !realCycleModel.hasCycle || !realCycleModel.cycleStartDateKey) {
+      return false;
+    }
+    if (!realCycleModel.elapsedDays || realCycleModel.elapsedDays < 3) {
+      return false;
+    }
+    const startKey = realCycleModel.cycleStartDateKey;
+    const todayDate = referenceTodayDate;
+    const hasResumeInCycle = effectivePlanStore.lifecycleEvents.some(
+      (ev) => ev.type === 'resume' && ev.dateKey >= startKey && ev.dateKey <= deviceToday.dateStr
+    );
+    if (hasResumeInCycle) return true;
+
+    const isPreviewCommitment = Boolean(effectiveCommitment?.id?.startsWith('preview-commitment::'));
+    const cycleCompletions = effectivePlanStore.taskCompletions
+      .filter((t) => {
+        if (t.status !== 'done' || t.isFirstPracticeStandalone) return false;
+        if (t.dateKey < startKey || t.dateKey > deviceToday.dateStr) return false;
+        if (t.commitmentId) return t.commitmentId === effectiveCommitment?.id;
+        return isPreviewCommitment;
+      })
+      .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+
+    const anchorKey = cycleCompletions[0]?.dateKey ?? startKey;
+    const anchorDate = parseLocalDateKey(anchorKey);
+    if (!anchorDate) return false;
+    const gapDays = Math.round(
+      (Date.UTC(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate()) -
+        Date.UTC(anchorDate.getFullYear(), anchorDate.getMonth(), anchorDate.getDate())) /
+        86400000
+    );
+    return gapDays >= 4;
+  }, [
+    isCycleReviewActiveGoal,
+    realCycleModel.hasCycle,
+    realCycleModel.cycleStartDateKey,
+    realCycleModel.elapsedDays,
+    effectivePlanStore.lifecycleEvents,
+    effectivePlanStore.taskCompletions,
+    effectiveCommitment?.id,
+    deviceToday.dateStr,
+    referenceTodayDate,
+  ]);
 
   // Leaving or returning to the Plan tab resets the 7-day track to local today (so re-entering Plan
   // never flashes a previously selected day or full-week summary) and resets the activity detail sheet.
@@ -1467,10 +1670,48 @@ export function MyPlanView({
     }
   }, [currentWeekBounds.weekStartKey, deviceToday.dateStr]);
 
+  const thisWeekDisplayStore = useMemo(() => {
+    const demoIds = new Set([
+      'preview-task::this-week-demo-card-a',
+      'preview-task::this-week-demo-card-b',
+    ]);
+    const hasDemoPair = effectivePlanStore.taskCompletions.some((t) => demoIds.has(t.logicalTaskId));
+    if (!hasDemoPair) return effectivePlanStore;
+
+    const { weekStartKey, weekEndKey } = currentWeekBounds;
+    const hasRealCurrentWeekTask = effectivePlanStore.taskCompletions.some(
+      (t) =>
+        t.status === 'done' &&
+        t.dateKey >= weekStartKey &&
+        t.dateKey <= weekEndKey &&
+        !t.logicalTaskId.startsWith('preview-')
+    );
+    const hasRealCurrentWeekSession = effectivePlanStore.exerciseSessions.some(
+      (s) =>
+        s.dateKey >= weekStartKey &&
+        s.dateKey <= weekEndKey &&
+        !s.id.startsWith('preview-') &&
+        !(s.sourceTaskCompletionId && s.sourceTaskCompletionId.startsWith('preview-'))
+    );
+    if (!hasRealCurrentWeekTask && !hasRealCurrentWeekSession) {
+      return effectivePlanStore;
+    }
+
+    return {
+      ...effectivePlanStore,
+      taskCompletions: effectivePlanStore.taskCompletions.filter(
+        (t) => !demoIds.has(t.logicalTaskId)
+      ),
+      exerciseSessions: effectivePlanStore.exerciseSessions.filter(
+        (s) => !(s.sourceTaskCompletionId && demoIds.has(s.sourceTaskCompletionId))
+      ),
+    };
+  }, [effectivePlanStore, currentWeekBounds]);
+
   // First-level "This week" snapshot ALWAYS reflects the current calendar week
   const currentWeekSnapshot = useMemo(
-    () => getPlanWeekSnapshot(effectivePlanStore, currentWeekBounds.weekStartKey, referenceTodayDate),
-    [effectivePlanStore, currentWeekBounds.weekStartKey, referenceTodayDate]
+    () => getPlanWeekSnapshot(thisWeekDisplayStore, currentWeekBounds.weekStartKey, referenceTodayDate),
+    [thisWeekDisplayStore, currentWeekBounds.weekStartKey, referenceTodayDate]
   );
 
   // Secondary activity detail sheet snapshot tracks whichever week the user is browsing inside the sheet
@@ -1479,13 +1720,13 @@ export function MyPlanView({
     () =>
       !weekActivitySheet.open || weekActivitySheet.weekStartKey === currentWeekBounds.weekStartKey
         ? currentWeekSnapshot
-        : getPlanWeekSnapshot(effectivePlanStore, weekActivitySheet.weekStartKey, referenceTodayDate),
+        : getPlanWeekSnapshot(thisWeekDisplayStore, weekActivitySheet.weekStartKey, referenceTodayDate),
     [
       weekActivitySheet.open,
       weekActivitySheet.weekStartKey,
       currentWeekBounds.weekStartKey,
       currentWeekSnapshot,
-      effectivePlanStore,
+      thisWeekDisplayStore,
       referenceTodayDate,
     ]
   );
@@ -1710,6 +1951,9 @@ export function MyPlanView({
   const isLastWeekDoneTasksUnknown =
     lastWeekReviewSnapshot.hasLoadFailure ||
     (!weeklyReviewModel.isCoverageKnown && weeklyReviewModel.doneTaskCount === 0);
+  const isLastWeekCompletedMinutesUnknown =
+    lastWeekReviewSnapshot.hasLoadFailure ||
+    (!weeklyReviewModel.isCoverageKnown && weeklyReviewModel.completedMinutes === 0);
 
   // Primary Weekly review inline error / retry state (unanswered questionnaire only)
   const [weeklyReviewSaveError, setWeeklyReviewSaveError] = useState<string | null>(null);
@@ -2449,9 +2693,21 @@ export function MyPlanView({
       feeling?: GoalReviewFeeling;
       outsidePracticeNote?: string;
     }): JourneyActionResult => {
+      const sourceModel = realCycleModel.hasCycle ? realCycleModel : displayedCycleModel;
+      const cycleSummary: CompletedCycleSummarySnapshot = {
+        completedSessions: sourceModel.completedSessions ?? 0,
+        targetSessions: sourceModel.targetSessions ?? null,
+        sessionsPerWeekDisplay: sourceModel.sessionsPerWeekDisplay ?? null,
+        cycleStartDateKey: sourceModel.cycleStartDateKey ?? null,
+        cycleEndDateKey: sourceModel.cycleEndDateKey ?? null,
+        cycleLengthDays: sourceModel.cycleLengthDays ?? null,
+        elapsedDays: sourceModel.elapsedDays ?? null,
+        isCoverageComplete: sourceModel.isCoverageComplete,
+      };
       const ok = tryCommitPlanStoreUpdate((prev) =>
         confirmGoalCompletion(prev, {
           ...input,
+          cycleSummary,
           dateKey: deviceToday.dateStr,
         })
       );
@@ -2461,10 +2717,13 @@ export function MyPlanView({
           error: 'Couldn’t save completion right now. Your goal is still in progress.',
         };
       }
-      showPlanToast('Goal completed');
+      setIsCycleReviewOpen(false);
+      setDecidedLaterCycleId(null);
+      setCompletedDecideLaterAckId(null);
+      showPlanToast('Goal achieved');
       return { ok: true };
     },
-    [deviceToday.dateStr, tryCommitPlanStoreUpdate]
+    [deviceToday.dateStr, displayedCycleModel, realCycleModel, tryCommitPlanStoreUpdate]
   );
 
   const handleGoalApplyNextStep = useCallback(
@@ -2502,16 +2761,19 @@ export function MyPlanView({
           persistFocusToStorage(syncedDirection);
         }
       }
+      setIsCycleReviewOpen(false);
+      setDecidedLaterCycleId(null);
+      setCompletedDecideLaterAckId(null);
       showPlanToast(
         input.choice === 'keep_rhythm'
-          ? 'Rhythm kept'
+          ? 'Next cycle started'
           : input.choice === 'build_a_little'
-          ? 'Plan updated'
+          ? 'Next cycle started'
           : 'New focus started'
       );
       return { ok: true };
     },
-    [activeRhythmHabit, deviceToday.dateStr, direction, tryCommitPlanStoreUpdate]
+    [activeRhythmHabit, deviceToday.dateStr, direction, previewProfileId, tryCommitPlanStoreUpdate]
   );
 
   const triggerPrimaryFitSelect = (answer: WeeklyReviewFitAnswer) => {
@@ -2537,10 +2799,6 @@ export function MyPlanView({
   );
   const checkMemories = useMemo(
     () => memories.filter((m) => !m.isConfirmed || m.source !== 'user_explicit'),
-    [memories]
-  );
-  const confirmedPreferenceTags = useMemo(
-    () => getConfirmedPreferenceTags(memories, 3),
     [memories]
   );
 
@@ -2802,16 +3060,252 @@ export function MyPlanView({
   };
 
   // --- Handlers for Phase Commitment Header / Goal Detail ---
+  const openFirstGoalInNova = useCallback(
+    (mode: 'create' | 'adjust') => {
+      const isCreate = mode === 'create';
+      const initialDraft: GoalDraftValues = isCreate
+        ? createDefaultFirstGoalDraft(deviceToday.dateStr)
+        : buildGoalDraftFromCommitment(effectiveCommitment, deviceToday.dateStr);
+
+      launchPlanNovaChat({
+        id: `first-goal-${mode}-${Date.now()}`,
+        kind: 'first_goal_setup',
+        actionTitle: isCreate ? 'Set a focus' : 'Adjust goal',
+        sourceModule: 'goal',
+        sourceLabel: 'Plan',
+        introMessage: '',
+        inputPlaceholder: isCreate
+          ? 'Tell Nova what to adjust…'
+          : 'Tell Nova what to adjust…',
+        handlesThreadLocally: true,
+        mode,
+        isPreviewMode: Boolean(previewProfileId),
+        initialDraft,
+        onConfirmPlan: (draft: GoalDraftValues): PlanNovaCommitResult => {
+          const res = handleGoalAdjust(
+            {
+              mode: isCreate ? 'new_direction' : 'adjust_strategy',
+              summary: draft.focus,
+              originalIntent: draft.focus,
+              strategySummary: `${draft.whatYouDo} · ${draft.whenCue}`,
+              habitLabel: draft.whatYouDo,
+              regularAction: draft.whatYouDo,
+              frequencyDescription: draft.whenCue,
+              whenCue: draft.whenCue,
+              whatYouDo: draft.whatYouDo,
+              movements: draft.movements,
+              durationMinutes: draft.durationMinutes,
+              seatedOnly: draft.seatedOnly,
+              cycleLengthDays: draft.cycleLengthDays,
+              cycleStartDateKey: isCreate ? deviceToday.dateStr : draft.startsDateKey,
+              targetSessions: draft.adoptTargetSessions ? draft.targetSessions : null,
+              observationWindow: `${draft.cycleLengthDays} days`,
+            },
+            { stayOnDetail: selectedModule === 'goal' }
+          );
+          if (!res.ok) return { ok: false, error: res.error };
+          return {
+            ok: true,
+            confirmedSummary: isCreate
+              ? `Started plan: ${draft.focus}`
+              : `Updated plan: ${draft.focus}`,
+          };
+        },
+      });
+    },
+    [
+      deviceToday.dateStr,
+      effectiveCommitment,
+      handleGoalAdjust,
+      launchPlanNovaChat,
+      previewProfileId,
+      selectedModule,
+    ]
+  );
+
+  const openCycleReviewInPlan = useCallback(() => {
+    onClosePlanNovaChat?.();
+    setSelectedModule(null);
+    setDecidedLaterCycleId(null);
+    setIsCycleReviewOpen(true);
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        cycleSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+  }, [onClosePlanNovaChat]);
+
+  const openCycleReviewNova = useCallback(
+    (mode: CycleReviewNovaMode) => {
+      const currentDraft = buildGoalDraftFromCommitment(effectiveCommitment, deviceToday.dateStr);
+      const isHardToFit = mode === 'hard_to_fit';
+      const isBuild = mode === 'build_a_little';
+
+      launchPlanNovaChat({
+        id: `cycle-review-nova-${mode}-${Date.now()}`,
+        kind: 'cycle_review_nova',
+        actionTitle: isHardToFit
+          ? 'Adjust your plan'
+          : isBuild
+          ? 'Build a little'
+          : 'Keep this rhythm',
+        sourceModule: isHardToFit ? 'weekly_review' : 'goal',
+        sourceLabel: isHardToFit ? 'Last week' : 'Current cycle',
+        introMessage: '',
+        inputPlaceholder: isHardToFit
+          ? 'Tell Nova what feels easier…'
+          : 'Tell Nova what to adjust for your next cycle…',
+        handlesThreadLocally: true,
+        mode,
+        currentDraft,
+        cycleContext: {
+          completedSessions: realCycleModel.completedSessions,
+          elapsedDays: realCycleModel.elapsedDays,
+          cycleLengthDays: realCycleModel.cycleLengthDays,
+          isGapReturn: isCycleGapReturn,
+        },
+        onKeepCurrentPlan: () => {
+          showPlanToast('Keeping your current plan');
+        },
+        onConfirmDraft: (draft: GoalDraftValues): PlanNovaCommitResult => {
+          if (isHardToFit) {
+            const preservedStart =
+              effectiveCommitment?.cycleStartDateKey ?? draft.startsDateKey ?? deviceToday.dateStr;
+            const preservedLength =
+              effectiveCommitment?.cycleLengthDays ?? draft.cycleLengthDays;
+            const res = handleGoalAdjust(
+              {
+                mode: 'adjust_strategy',
+                summary: draft.focus,
+                originalIntent: effectiveCommitment?.originalIntent ?? draft.focus,
+                strategySummary: `${draft.whatYouDo} · ${draft.whenCue}`,
+                habitLabel: draft.whatYouDo,
+                regularAction: draft.whatYouDo,
+                frequencyDescription: draft.whenCue,
+                whenCue: draft.whenCue,
+                whatYouDo: draft.whatYouDo,
+                movements: draft.movements,
+                durationMinutes: draft.durationMinutes,
+                seatedOnly: draft.seatedOnly,
+                cycleLengthDays: preservedLength,
+                cycleStartDateKey: preservedStart,
+                targetSessions: draft.adoptTargetSessions ? draft.targetSessions : null,
+                observationWindow: `${preservedLength} days`,
+              },
+              { stayOnDetail: false }
+            );
+            if (!res.ok) return { ok: false, error: res.error };
+            return {
+              ok: true,
+              confirmedSummary: `Updated for upcoming sessions: ${draft.whatYouDo} · ${draft.whenCue}`,
+            };
+          }
+
+          const res = handleGoalApplyNextStep({
+            choice: mode,
+            nextStrategySummary: `${draft.whatYouDo} · ${draft.whenCue}`,
+            nextRegularAction: draft.whatYouDo,
+            nextFrequencyDescription: draft.whenCue,
+            nextWhenCue: draft.whenCue,
+            nextWhatYouDo: draft.whatYouDo,
+            nextMovements: draft.movements,
+            nextDurationMinutes: draft.durationMinutes,
+            nextSeatedOnly: draft.seatedOnly,
+            nextCycleLengthDays: draft.cycleLengthDays,
+            nextCycleStartDateKey: draft.startsDateKey || deviceToday.dateStr,
+            nextTargetSessions: draft.adoptTargetSessions ? draft.targetSessions : null,
+            newFocusSummary: draft.focus,
+          });
+          if (!res.ok) return { ok: false, error: res.error };
+          return {
+            ok: true,
+            confirmedSummary: `Started your next ${draft.cycleLengthDays}-day cycle: ${draft.whatYouDo}`,
+          };
+        },
+      });
+    },
+    [
+      deviceToday.dateStr,
+      effectiveCommitment,
+      handleGoalAdjust,
+      handleGoalApplyNextStep,
+      isCycleGapReturn,
+      launchPlanNovaChat,
+      realCycleModel.completedSessions,
+      realCycleModel.cycleLengthDays,
+      realCycleModel.elapsedDays,
+    ]
+  );
+
+  const openNewFocusFromCompleted = useCallback(() => {
+    const initialDraft = createDefaultFirstGoalDraft(deviceToday.dateStr);
+    launchPlanNovaChat({
+      id: `new-focus-from-completed-${Date.now()}`,
+      kind: 'first_goal_setup',
+      actionTitle: 'Choose a new focus',
+      sourceModule: 'goal',
+      sourceLabel: 'Current cycle',
+      introMessage: '',
+      inputPlaceholder: 'Tell Nova what you’d like to focus on next…',
+      handlesThreadLocally: true,
+      mode: 'create',
+      isPreviewMode: Boolean(previewProfileId),
+      initialDraft,
+      onConfirmPlan: (draft: GoalDraftValues): PlanNovaCommitResult => {
+        const res = handleGoalApplyNextStep({
+          choice: 'new_focus',
+          newFocusSummary: draft.focus,
+          newFocusOriginalIntent: draft.focus,
+          nextStrategySummary: `${draft.whatYouDo} · ${draft.whenCue}`,
+          nextRegularAction: draft.whatYouDo,
+          nextFrequencyDescription: draft.whenCue,
+          nextWhenCue: draft.whenCue,
+          nextWhatYouDo: draft.whatYouDo,
+          nextMovements: draft.movements,
+          nextDurationMinutes: draft.durationMinutes,
+          nextSeatedOnly: draft.seatedOnly,
+          nextCycleLengthDays: draft.cycleLengthDays,
+          nextCycleStartDateKey: draft.startsDateKey || deviceToday.dateStr,
+          nextTargetSessions: draft.adoptTargetSessions ? draft.targetSessions : null,
+        });
+        if (!res.ok) return { ok: false, error: res.error };
+        return {
+          ok: true,
+          confirmedSummary: `Started new focus: ${draft.focus}`,
+        };
+      },
+    });
+  }, [deviceToday.dateStr, handleGoalApplyNextStep, launchPlanNovaChat, previewProfileId]);
+
   const openGoalHubInNova = useCallback(() => {
+    if (!hasConfirmedCommitment || !effectiveCommitment) {
+      openFirstGoalInNova('create');
+      return;
+    }
+
     const primaryHabit = activeRhythmHabit ?? effectiveCommitment?.strategies?.[0] ?? null;
     const initialSnapshot: GoalPlanSnapshot = {
-      goalText: effectiveCommitment?.summary?.trim() || direction.goalTitle?.trim() || 'Build a steady movement routine',
-      durationAction: primaryHabit?.regularAction?.trim() || '15-minute walks',
-      frequency: primaryHabit?.frequencyDescription?.trim() || 'Three times a week',
+      goalText:
+        effectiveCommitment?.summary?.trim() ||
+        direction.goalTitle?.trim() ||
+        'Build a steady movement routine',
+      durationAction:
+        effectiveCommitment?.whatYouDo?.trim() ||
+        primaryHabit?.regularAction?.trim() ||
+        '15-minute walks',
+      frequency:
+        effectiveCommitment?.whenCue?.trim() ||
+        primaryHabit?.frequencyDescription?.trim() ||
+        'Three times a week',
       lighterOption: primaryHabit?.minimumAction?.trim() || '2-minute walk',
       habitLabel: primaryHabit?.label?.trim() || 'Short walks',
       hasConfirmedCommitment,
       status: effectiveCommitment?.status ?? 'active',
+      whenCue: effectiveCommitment?.whenCue ?? primaryHabit?.cueTiming ?? null,
+      whatYouDo: effectiveCommitment?.whatYouDo ?? null,
+      cycleLengthDays: effectiveCommitment?.cycleLengthDays ?? null,
+      targetSessions: effectiveCommitment?.targetSessions ?? null,
+      seatedOnly: effectiveCommitment?.seatedOnly ?? null,
     };
 
     launchPlanNovaChat({
@@ -2862,6 +3356,16 @@ export function MyPlanView({
           if (!res.ok) return { ok: false, error: res.error };
           return { ok: true };
         },
+        onOpenGoalDetail: () => {
+          onClosePlanNovaChat?.();
+          setSelectedModule('goal');
+        },
+        onOpenAdjustGoal: () => {
+          openFirstGoalInNova('adjust');
+        },
+        onOpenCycleReview: () => {
+          openCycleReviewInPlan();
+        },
       },
     });
   }, [
@@ -2874,6 +3378,9 @@ export function MyPlanView({
     handleGoalKeepExploring,
     hasConfirmedCommitment,
     launchPlanNovaChat,
+    onClosePlanNovaChat,
+    openCycleReviewInPlan,
+    openFirstGoalInNova,
   ]);
 
   const handleOpenFocusAdjust = () => {
@@ -2882,6 +3389,20 @@ export function MyPlanView({
     }
     openGoalHubInNova();
   };
+
+  const handledSetFocusTokenRef = useRef<number>(0);
+  useEffect(() => {
+    if (!setFocusTriggerToken || setFocusTriggerToken <= handledSetFocusTokenRef.current) {
+      return;
+    }
+    if (!isActive) return;
+    handledSetFocusTokenRef.current = setFocusTriggerToken;
+    setSelectedModule(null);
+    const rafId = window.requestAnimationFrame(() => {
+      openGoalHubInNova();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isActive, openGoalHubInNova, setFocusTriggerToken]);
 
   const handleCloseFocusAdjust = () => {
     setIsFocusAdjustOpen(false);
@@ -3219,70 +3740,14 @@ export function MyPlanView({
     });
   };
 
-  const openAdjustGoalInNova = (initialMode: 'strategy' | 'direction') => {
-    const primaryHabit = activeRhythmHabit ?? effectiveCommitment?.strategies?.[0] ?? null;
+  const openAdjustGoalInNova = (_initialMode: 'strategy' | 'direction') => {
     const hasGoal = Boolean(hasConfirmedCommitment && effectiveCommitment);
-    launchPlanNovaChat({
-      id: `adjust-goal-${Date.now()}`,
-      kind: 'adjust_goal',
-      actionTitle: !hasGoal ? 'Set a focus' : 'Adjust goal',
-      sourceModule: 'goal',
-      sourceLabel: 'About this goal',
-      introMessage: !hasGoal
-        ? 'Pick a focus and a small starting strategy below, or type your own.'
-        : 'Adjust your strategy or goal below. Nothing changes until you confirm.',
-      inputPlaceholder:
-        initialMode === 'direction' ? 'Type a new goal…' : 'Type an updated strategy…',
-      hasExistingCommitment: hasGoal,
-      initialMode,
-      initialValues: {
-        goalText: effectiveCommitment?.summary ?? '',
-        strategyText:
-          effectiveCommitment?.strategySummary ??
-          deriveCommitmentStrategyLine(effectiveCommitment) ??
-          '',
-        habitName: primaryHabit?.label ?? '',
-        habitRegularAction: primaryHabit?.regularAction ?? '',
-        habitMinimumAction: primaryHabit?.minimumAction ?? '',
-        habitFrequency: primaryHabit?.frequencyDescription ?? '',
-      },
-      onCommit: (input): PlanNovaCommitResult => {
-        const res = handleGoalAdjust(input, { stayOnDetail: true });
-        if (!res.ok) return { ok: false, error: res.error };
-        return {
-          ok: true,
-          confirmedSummary: !hasGoal ? `Saved focus: ${input.summary}` : 'Goal updated.',
-        };
-      },
-    });
+    openFirstGoalInNova(hasGoal ? 'adjust' : 'create');
   };
 
   const openReviewGoalInNova = () => {
     if (!effectiveCommitment) return;
-    launchPlanNovaChat({
-      id: `review-goal-${Date.now()}`,
-      kind: 'review_goal',
-      actionTitle: 'Review goal',
-      sourceModule: 'goal',
-      sourceLabel: 'About this goal',
-      introMessage: `How does “${effectiveCommitment.summary}” feel right now? Choose an option or add a note.`,
-      inputPlaceholder: 'Add a note (optional)…',
-      goalTitle: effectiveCommitment.summary,
-      initialFeeling: effectiveCommitment.reviewReflection?.feeling ?? 'steady',
-      initialNote: effectiveCommitment.reviewReflection?.outsidePracticeNote ?? '',
-      onCommit: ({ decision, feeling, outsideAppNote }): PlanNovaCommitResult => {
-        const res =
-          decision === 'mark_complete'
-            ? handleGoalConfirmCompletion({ feeling, outsidePracticeNote: outsideAppNote })
-            : handleGoalKeepExploring({ feeling, outsidePracticeNote: outsideAppNote });
-        if (!res.ok) return { ok: false, error: res.error };
-        return {
-          ok: true,
-          confirmedSummary:
-            decision === 'mark_complete' ? 'Goal marked complete.' : 'Check-in saved.',
-        };
-      },
-    });
+    openCycleReviewInPlan();
   };
 
   // Debug mode isolation: swap Preferences to isolated debug data on enter and restore real Preferences on exit
@@ -3376,9 +3841,6 @@ export function MyPlanView({
 
     if (debugDirective.module === 'goal') {
       setSelectedModule('goal');
-      if (debugDirective.scrollToGoalRhythm) {
-        setGoalScrollToRhythmNonce((n) => n + 1);
-      }
       if (debugDirective.goalNovaAction === 'adjust') {
         window.requestAnimationFrame(() => {
           openAdjustGoalInNova('strategy');
@@ -3396,37 +3858,11 @@ export function MyPlanView({
 
   const openGoalNextStepInNova = (choice: CompletedGoalNextStepChoice) => {
     if (!effectiveCommitment) return;
-    const primaryHabit = activeRhythmHabit ?? effectiveCommitment.strategies?.[0] ?? null;
-    launchPlanNovaChat({
-      id: `goal-next-step-${choice}-${Date.now()}`,
-      kind: 'goal_next_step',
-      actionTitle: 'Choose next step',
-      sourceModule: 'goal',
-      sourceLabel: 'About this goal',
-      introMessage: 'Review your next step below and confirm when ready.',
-      inputPlaceholder:
-        choice === 'new_focus' ? 'Type a new focus…' : 'Type an updated strategy…',
-      initialChoice: choice,
-      currentGoalText: effectiveCommitment.summary,
-      currentStrategyText:
-        effectiveCommitment.strategySummary ??
-        deriveCommitmentStrategyLine(effectiveCommitment) ??
-        '',
-      currentHabitName: primaryHabit?.label ?? '',
-      currentHabitAction: primaryHabit?.regularAction ?? '',
-      onCommit: (input): PlanNovaCommitResult => {
-        const res = handleGoalApplyNextStep({
-          choice: input.choice,
-          nextStrategySummary: input.strategyText,
-          nextRegularAction: input.habitRegularAction || input.strategyText,
-          nextMinimumAction: input.habitMinimumAction,
-          newFocusSummary: input.choice === 'new_focus' ? input.goalText : undefined,
-          newFocusOriginalIntent: input.choice === 'new_focus' ? input.goalText : undefined,
-        });
-        if (!res.ok) return { ok: false, error: res.error };
-        return { ok: true, confirmedSummary: 'Next step saved.' };
-      },
-    });
+    if (choice === 'new_focus') {
+      openNewFocusFromCompleted();
+      return;
+    }
+    openCycleReviewNova(choice);
   };
 
   const openEditHabitInNova = (existing?: ConfirmedActionStrategy | null) => {
@@ -3990,16 +4426,56 @@ export function MyPlanView({
         <button
           type="button"
           id="plan-header-detail-btn"
-          aria-label="About this goal"
+          aria-label={hasConfirmedCommitment ? 'About this goal' : 'Set a focus'}
           onClick={handleOpenFocusAdjust}
           className="genki-plan-header-goal-btn"
         >
-          <HandwrittenGoalText
-            text={hasConfirmedCommitment ? headerIntentText : 'Set a focus'}
-            isPlanTabActive={isActive}
-            isHeaderVisible={isActive && selectedModule === null}
-            planEntryToken={planEntryToken}
-          />
+          <span className="flex flex-col items-center gap-1.5 w-full">
+            <HandwrittenGoalText
+              text={hasConfirmedCommitment ? headerIntentText : 'Set a focus'}
+              isPlanTabActive={isActive}
+              isHeaderVisible={isActive && selectedModule === null}
+              planEntryToken={planEntryToken}
+            />
+            {hasConfirmedCommitment &&
+              effectiveCommitment &&
+              (effectiveCommitment.whatYouDo ||
+                effectiveCommitment.whenCue ||
+                effectiveCommitment.cycleLengthDays) && (
+                <span className="flex flex-col items-center gap-0.5 text-center px-2">
+                  {(effectiveCommitment.whatYouDo || effectiveCommitment.whenCue) && (
+                    <span
+                      data-testid="plan-goal-summary-line"
+                      className="text-[13px] leading-[19px] font-medium text-[#524C63]"
+                    >
+                      {[effectiveCommitment.whatYouDo, effectiveCommitment.whenCue]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  )}
+                  {(effectiveCommitment.cycleLengthDays ||
+                    (typeof effectiveCommitment.targetSessions === 'number' &&
+                      effectiveCommitment.targetSessions > 0)) && (
+                    <span
+                      data-testid="plan-goal-cycle-line"
+                      className="text-[12px] leading-[17px] font-normal text-[#7A748B] tabular-nums"
+                    >
+                      {[
+                        effectiveCommitment.cycleLengthDays
+                          ? `${effectiveCommitment.cycleLengthDays} days`
+                          : null,
+                        typeof effectiveCommitment.targetSessions === 'number' &&
+                        effectiveCommitment.targetSessions > 0
+                          ? `${effectiveCommitment.targetSessions}-session target`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  )}
+                </span>
+              )}
+          </span>
         </button>
       </section>
 
@@ -4008,87 +4484,456 @@ export function MyPlanView({
       {/* Your rhythm -> This week -> Weekly review                    */}
       {/* ============================================================ */}
       <div id="plan-unified-container" className="genki-plan-unified-container">
-        {/* 1. Current cycle (2-column table linking to Goal cycle rhythm chart) */}
+        {/* 1. Current cycle (inline cycle rhythm chart + review entry + completed next steps + archived cycles) */}
         <section
+          ref={cycleSectionRef}
           id="plan-module-rhythm"
           aria-labelledby="plan-heading-rhythm"
+          data-cycle-preview={isShowingPreviewCycle ? 'true' : 'false'}
+          data-cycle-status={
+            isGoalConfirmedCompleted
+              ? 'completed'
+              : isCycleExpired
+              ? 'expired_unconfirmed'
+              : isCycleTargetReached
+              ? 'target_reached_unconfirmed'
+              : 'active'
+          }
           className="flex flex-col"
         >
           <div className="genki-plan-section-header-row">
             <h2 id="plan-heading-rhythm" className="genki-plan-section-title">
               Current cycle
             </h2>
-            <button
-              type="button"
-              id="plan-rhythm-view-journey-btn"
-              aria-label="View cycle rhythm in goal"
-              onClick={openGoalAtCycleRhythm}
-              className="genki-plan-section-chevron-btn"
+            <div className="flex items-center gap-1">
+              {isCycleReviewActiveGoal && !isCycleReviewOpen && (
+                <button
+                  type="button"
+                  data-testid="plan-review-goal-btn"
+                  onClick={() => setIsCycleReviewOpen(true)}
+                  className="min-h-[44px] px-2.5 text-[13px] font-semibold text-[#5E5BAE] hover:text-[#4C4896] active:opacity-75 transition-opacity cursor-pointer"
+                >
+                  Review goal
+                </button>
+              )}
+              <button
+                type="button"
+                id="current-cycle-info-btn"
+                aria-label="About cycle stats"
+                aria-expanded={isCycleInfoModalOpen}
+                aria-controls="current-cycle-info-modal"
+                onClick={openCycleInfoModal}
+                className="genki-plan-section-info-btn"
+              >
+                <Info className="w-[18px] h-[18px] stroke-[2]" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          <CycleRhythmCard
+            model={displayedCycleModel}
+            variant="plan-inline"
+            isGoalConfirmedCompleted={isGoalConfirmedCompleted}
+            onAdjustPace={() => openAdjustGoalInNova('strategy')}
+          />
+
+          {/* Review Entry Banner when cycle ended or confirmed session target reached (NEVER auto-completes) */}
+          {shouldPromptCycleReview && !isCycleReviewOpen && (
+            <div
+              data-testid="plan-cycle-review-prompt"
+              className="mt-3.5 rounded-[18px] bg-[#F6F5FA] border border-[rgba(74,66,98,0.08)] px-4 py-3.5 flex flex-col gap-3"
             >
-              <ChevronRight className="w-4 h-4 stroke-[2.2]" aria-hidden="true" />
-            </button>
-          </div>
-
-          <div
-            id="plan-current-cycle-table"
-            role="table"
-            aria-label="Current cycle summary"
-            className="mt-2.5 divide-y divide-[rgba(74,66,98,0.08)]"
-          >
-            <div role="row" className="py-2.5 flex items-center justify-between gap-3">
-              <span
-                role="rowheader"
-                className="text-[14px] leading-[20px] font-normal text-[#625B70]"
-              >
-                Cycle length
-              </span>
-              <span
-                role="cell"
-                data-current-cycle-field="cycle-length"
-                className="text-[14px] leading-[20px] font-semibold text-[#302D3D] tabular-nums text-right"
-              >
-                {currentCycleModel.cycleLengthDays !== null
-                  ? `${currentCycleModel.cycleLengthDays} days`
-                  : '—'}
-              </span>
+              <div className="flex flex-col gap-1">
+                <p className="text-[15px] font-semibold leading-[21px] text-[#302D3D]">
+                  {isCycleExpired
+                    ? 'Your cycle has wrapped up'
+                    : 'You reached your session target'}
+                </p>
+                <p className="text-[13px] leading-[19px] text-[#6B6578] tabular-nums">
+                  {isCycleExpired
+                    ? `${realCycleModel.completedSessions ?? 0} valid ${
+                        (realCycleModel.completedSessions ?? 0) === 1 ? 'session' : 'sessions'
+                      } · Ready to look back and decide what feels right.`
+                    : `${realCycleModel.completedSessions ?? 0} of ${
+                        realCycleModel.targetSessions
+                      } sessions completed · Ready to review your goal.`}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="plan-cycle-review-prompt-btn"
+                  onClick={() => setIsCycleReviewOpen(true)}
+                  className="flex-1 min-h-[44px] px-4 rounded-[12px] bg-[#5E5BAE] hover:bg-[#504D9D] text-white text-[14px] font-semibold cursor-pointer transition-colors"
+                >
+                  Review goal
+                </button>
+                <button
+                  type="button"
+                  data-testid="plan-cycle-review-prompt-later-btn"
+                  onClick={() => {
+                    if (effectiveCommitment?.id) {
+                      setDecidedLaterCycleId(effectiveCommitment.id);
+                    }
+                  }}
+                  className="min-h-[44px] px-3.5 rounded-[12px] bg-white border border-[rgba(74,66,98,0.1)] text-[14px] font-medium text-[#524C63] hover:bg-[#EFEBF7] cursor-pointer transition-colors"
+                >
+                  Decide later
+                </button>
+              </div>
             </div>
+          )}
 
-            <div role="row" className="py-2.5 flex items-center justify-between gap-3">
-              <span
-                role="rowheader"
-                className="text-[14px] leading-[20px] font-normal text-[#625B70]"
-              >
-                Days remaining
-              </span>
-              <span
-                role="cell"
-                data-current-cycle-field="days-remaining"
-                className="text-[14px] leading-[20px] font-semibold text-[#302D3D] tabular-nums text-right"
-              >
-                {currentCycleModel.daysRemaining !== null
-                  ? `${currentCycleModel.daysRemaining} days`
-                  : '—'}
-              </span>
-            </div>
+          {/* Inline Cycle Review Panel inside Current cycle */}
+          {isCycleReviewActiveGoal && isCycleReviewOpen && (() => {
+            const reviewModel = realCycleModel.hasCycle ? realCycleModel : displayedCycleModel;
+            const dateRangeLabel =
+              formatCycleDateRange(reviewModel.cycleStartDateKey, reviewModel.cycleEndDateKey) ??
+              '—';
+            const sessionsValue =
+              reviewModel.completedSessions !== null
+                ? reviewModel.targetSessions
+                  ? `${reviewModel.completedSessions} / ${reviewModel.targetSessions}`
+                  : `${reviewModel.completedSessions}`
+                : '—';
+            const rhythmValue = reviewModel.sessionsPerWeekDisplay
+              ? `${reviewModel.sessionsPerWeekDisplay}/wk`
+              : '—';
+            const isEarlyReview = !isCycleExpired && !isCycleTargetReached;
 
-            <div role="row" className="pt-2.5 pb-0.5 flex items-center justify-between gap-3">
-              <span
-                role="rowheader"
-                className="text-[14px] leading-[20px] font-normal text-[#625B70]"
+            return (
+              <div
+                data-testid="plan-cycle-review-panel"
+                className="mt-3.5 rounded-[18px] bg-[#F6F5FA] border border-[rgba(74,66,98,0.09)] px-4 py-4 flex flex-col gap-3.5"
               >
-                Target sessions
-              </span>
-              <span
-                role="cell"
-                data-current-cycle-field="target-sessions"
-                className="text-[14px] leading-[20px] font-semibold text-[#302D3D] tabular-nums text-right"
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-col gap-0.5">
+                    <h3 className="text-[15px] font-semibold leading-[21px] text-[#302D3D]">
+                      {isCycleExpired
+                        ? 'Cycle review'
+                        : isCycleTargetReached
+                        ? 'Target reached · Cycle review'
+                        : 'Goal review'}
+                    </h3>
+                    <p className="text-[13px] leading-[18px] text-[#6B6578]">
+                      {effectiveCommitment?.summary}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="cycle-review-close-btn"
+                    aria-label="Close goal review"
+                    onClick={() => {
+                      setIsCycleReviewOpen(false);
+                      if (effectiveCommitment?.id) {
+                        setDecidedLaterCycleId(effectiveCommitment.id);
+                      }
+                    }}
+                    className="w-9 h-9 -mr-1.5 -mt-1.5 rounded-full inline-flex items-center justify-center text-[#6B6578] hover:bg-black/[0.04] cursor-pointer"
+                  >
+                    <X className="w-4 h-4 stroke-[2.2]" aria-hidden="true" />
+                  </button>
+                </div>
+
+                {/* Real record-backed stats */}
+                <div
+                  data-testid="cycle-review-metrics"
+                  className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.35fr)] gap-2 pt-2.5 pb-2.5 border-y border-[rgba(74,66,98,0.08)]"
+                >
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-[16px] font-semibold leading-[21px] text-[#302D3D] tabular-nums">
+                      {sessionsValue}
+                    </span>
+                    <span className="text-[11px] font-medium leading-[15px] text-[#706A7C]">
+                      Valid sessions
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-[16px] font-semibold leading-[21px] text-[#302D3D] tabular-nums">
+                      {rhythmValue}
+                    </span>
+                    <span className="text-[11px] font-medium leading-[15px] text-[#706A7C]">
+                      Weekly rhythm
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-[13px] font-semibold leading-[21px] text-[#302D3D] tabular-nums whitespace-nowrap">
+                      {dateRangeLabel}
+                    </span>
+                    <span className="text-[11px] font-medium leading-[15px] text-[#706A7C]">
+                      Cycle dates
+                    </span>
+                  </div>
+                </div>
+
+                {/* Early progress + explicit Estimate marker whenever a projection is shown */}
+                {isEarlyReview && (
+                  <div
+                    data-testid="cycle-review-early-progress"
+                    className="flex flex-col gap-1 text-[13px] leading-[19px] text-[#524C63]"
+                  >
+                    <p className="tabular-nums">
+                      Current progress: Day {reviewModel.elapsedDays ?? 1} of{' '}
+                      {reviewModel.cycleLengthDays ?? 14}
+                      {reviewModel.daysRemaining !== null && reviewModel.daysRemaining > 0
+                        ? ` · ${reviewModel.daysRemaining} ${
+                            reviewModel.daysRemaining === 1 ? 'day' : 'days'
+                          } left`
+                        : ''}
+                    </p>
+                    {reviewModel.showProjection && reviewModel.projectedEnd !== null && (
+                      <p
+                        data-testid="cycle-review-estimate-line"
+                        className="tabular-nums text-[#5E5BAE] font-medium"
+                      >
+                        At this pace: ~{reviewModel.projectedEnd} sessions by cycle end ·{' '}
+                        <span data-testid="cycle-review-estimate-label" className="font-semibold">
+                          Estimate
+                        </span>
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-2.5 pt-0.5">
+                  <p className="text-[14px] font-medium leading-[20px] text-[#302D3D]">
+                    Does this goal feel achieved?
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="cycle-review-confirm-achieved-btn"
+                    onClick={() => handleGoalConfirmCompletion({ feeling: 'steady' })}
+                    className="w-full min-h-[46px] px-4 rounded-[12px] bg-[#5E5BAE] hover:bg-[#504D9D] text-white text-[14px] font-semibold cursor-pointer transition-colors"
+                  >
+                    Yes, goal achieved
+                  </button>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      data-testid="cycle-review-keep-going-btn"
+                      onClick={() => {
+                        handleGoalKeepExploring({ feeling: 'steady' });
+                        setIsCycleReviewOpen(false);
+                        if (effectiveCommitment?.id) {
+                          setDecidedLaterCycleId(effectiveCommitment.id);
+                        }
+                      }}
+                      className="min-h-[44px] px-3 rounded-[12px] bg-white border border-[rgba(74,66,98,0.1)] text-[13px] font-semibold text-[#302D3D] hover:bg-[#EFEBF7] cursor-pointer transition-colors"
+                    >
+                      Keep going
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="cycle-review-decide-later-btn"
+                      onClick={() => {
+                        setIsCycleReviewOpen(false);
+                        if (effectiveCommitment?.id) {
+                          setDecidedLaterCycleId(effectiveCommitment.id);
+                        }
+                      }}
+                      className="min-h-[44px] px-3 rounded-[12px] bg-white border border-[rgba(74,66,98,0.1)] text-[13px] font-medium text-[#6B6578] hover:bg-[#EFEBF7] cursor-pointer transition-colors"
+                    >
+                      Decide later
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Completed Cycle Summary & 4 Next-Step Actions (only after explicit user confirmation) */}
+          {isGoalConfirmedCompleted && effectiveCommitment && (() => {
+            const snap = effectiveCommitment.completedCycleSummary;
+            const summarySessions =
+              typeof snap?.completedSessions === 'number'
+                ? snap.completedSessions
+                : displayedCycleModel.completedSessions ?? 0;
+            const summaryTarget =
+              snap?.targetSessions ?? displayedCycleModel.targetSessions ?? null;
+            const summaryRhythm =
+              snap?.sessionsPerWeekDisplay ?? displayedCycleModel.sessionsPerWeekDisplay ?? null;
+            const summaryDates =
+              formatCycleDateRange(
+                snap?.cycleStartDateKey ?? displayedCycleModel.cycleStartDateKey,
+                snap?.cycleEndDateKey ?? displayedCycleModel.cycleEndDateKey
+              ) ?? '—';
+            const isDecideLaterAck = completedDecideLaterAckId === effectiveCommitment.id;
+
+            return (
+              <div
+                data-testid="plan-cycle-completed-panel"
+                className="mt-3.5 rounded-[18px] bg-[#F6F5FA] border border-[rgba(74,66,98,0.09)] px-4 py-4 flex flex-col gap-3.5"
               >
-                {currentCycleModel.targetSessions !== null
-                  ? `${currentCycleModel.targetSessions}`
-                  : '—'}
-              </span>
+                <div className="flex items-center gap-2.5">
+                  <span className="w-6 h-6 rounded-full bg-[#5E5BAE] text-white inline-flex items-center justify-center shrink-0">
+                    <Check className="w-3.5 h-3.5 stroke-[2.5]" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-[15px] font-semibold leading-[20px] text-[#302D3D]">
+                      Goal achieved
+                    </p>
+                    <p className="text-[13px] leading-[18px] text-[#6B6578] truncate">
+                      {effectiveCommitment.summary}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.35fr)] gap-2 py-2.5 border-y border-[rgba(74,66,98,0.08)]">
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-[16px] font-semibold leading-[21px] text-[#302D3D] tabular-nums">
+                      {summaryTarget ? `${summarySessions} / ${summaryTarget}` : `${summarySessions}`}
+                    </span>
+                    <span className="text-[11px] font-medium leading-[15px] text-[#706A7C]">
+                      Valid sessions
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-[16px] font-semibold leading-[21px] text-[#302D3D] tabular-nums">
+                      {summaryRhythm ? `${summaryRhythm}/wk` : '—'}
+                    </span>
+                    <span className="text-[11px] font-medium leading-[15px] text-[#706A7C]">
+                      Weekly rhythm
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-[13px] font-semibold leading-[21px] text-[#302D3D] tabular-nums whitespace-nowrap">
+                      {summaryDates}
+                    </span>
+                    <span className="text-[11px] font-medium leading-[15px] text-[#706A7C]">
+                      Cycle dates
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <p className="text-[14px] font-medium leading-[20px] text-[#302D3D]">
+                    What feels right next?
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="cycle-next-keep-rhythm-btn"
+                    onClick={() => openCycleReviewNova('keep_rhythm')}
+                    className="w-full min-h-[46px] px-3.5 py-2.5 rounded-[12px] bg-white border border-[rgba(74,66,98,0.1)] hover:bg-[#EFEBF7] text-left flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                  >
+                    <span className="text-[14px] font-semibold text-[#302D3D]">
+                      Keep this rhythm
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-[#6B6578] shrink-0" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="cycle-next-build-little-btn"
+                    onClick={() => openCycleReviewNova('build_a_little')}
+                    className="w-full min-h-[46px] px-3.5 py-2.5 rounded-[12px] bg-white border border-[rgba(74,66,98,0.1)] hover:bg-[#EFEBF7] text-left flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                  >
+                    <span className="text-[14px] font-semibold text-[#302D3D]">
+                      Build a little
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-[#6B6578] shrink-0" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="cycle-next-new-focus-btn"
+                    onClick={openNewFocusFromCompleted}
+                    className="w-full min-h-[46px] px-3.5 py-2.5 rounded-[12px] bg-white border border-[rgba(74,66,98,0.1)] hover:bg-[#EFEBF7] text-left flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                  >
+                    <span className="text-[14px] font-semibold text-[#302D3D]">
+                      Choose a new focus
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-[#6B6578] shrink-0" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="cycle-next-decide-later-btn"
+                    onClick={() => setCompletedDecideLaterAckId(effectiveCommitment.id)}
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-[12px] bg-transparent hover:bg-black/[0.03] text-center text-[13px] font-medium text-[#6B6578] cursor-pointer transition-colors"
+                  >
+                    Decide later
+                  </button>
+                  {isDecideLaterAck && (
+                    <p
+                      data-testid="cycle-next-decide-later-note"
+                      className="text-[12.5px] leading-[18px] text-[#6B6578] text-center"
+                    >
+                      No rush — your completed cycle stays here whenever you’re ready.
+                    </p>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Archived Past Cycles Disclosure (keeps completed cycles reviewable after starting a new cycle) */}
+          {(effectivePlanStore.pastCommitments?.length ?? 0) > 0 && (
+            <div className="mt-3 pt-2.5 border-t border-[rgba(74,66,98,0.08)]">
+              <button
+                type="button"
+                data-testid="plan-past-cycles-toggle"
+                aria-expanded={isPastCyclesExpanded}
+                onClick={() => setIsPastCyclesExpanded((v) => !v)}
+                className="w-full min-h-[44px] flex items-center justify-between gap-2 text-left text-[13px] font-medium text-[#5E5BAE] cursor-pointer"
+              >
+                <span className="tabular-nums">
+                  Past cycles ({effectivePlanStore.pastCommitments!.length})
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 stroke-[2] transition-transform ${
+                    isPastCyclesExpanded ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+              {isPastCyclesExpanded && (
+                <ul
+                  data-testid="plan-past-cycles-list"
+                  className="mt-1.5 flex flex-col gap-2"
+                >
+                  {effectivePlanStore.pastCommitments!.map((past) => {
+                    const snap = past.completedCycleSummary;
+                    const range =
+                      formatCycleDateRange(snap?.cycleStartDateKey, snap?.cycleEndDateKey) ??
+                      (past.completedAt
+                        ? formatShortMonthDay(new Date(past.completedAt))
+                        : null);
+                    const stats = [
+                      typeof snap?.completedSessions === 'number'
+                        ? `${snap.completedSessions} ${
+                            snap.completedSessions === 1 ? 'session' : 'sessions'
+                          }`
+                        : null,
+                      snap?.sessionsPerWeekDisplay ? `${snap.sessionsPerWeekDisplay}/wk` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+
+                    return (
+                      <li
+                        key={past.id}
+                        data-testid={`past-cycle-item-${past.id}`}
+                        className="rounded-[14px] bg-[#F8F6FC] border border-[rgba(74,66,98,0.06)] px-3.5 py-2.5 flex flex-col gap-0.5"
+                      >
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-[14px] font-semibold leading-[20px] text-[#302D3D] break-words">
+                            {past.summary}
+                          </span>
+                          {range && (
+                            <span className="text-[12px] text-[#706A7C] tabular-nums shrink-0">
+                              {range}
+                            </span>
+                          )}
+                        </div>
+                        {stats && (
+                          <span className="text-[12.5px] text-[#6B6578] tabular-nums">
+                            {stats}
+                          </span>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
-          </div>
+          )}
         </section>
 
         <div aria-hidden="true" className="genki-plan-section-divider" />
@@ -4131,33 +4976,53 @@ export function MyPlanView({
             id="this-week-synced-body"
             className="flex flex-col"
           >
-            {/* 2b. Done task count (no denominator, no target, no progress bar) */}
-            <div id="this-week-summary-metric" className="mt-[12px] flex flex-col">
-              <div className="genki-plan-metric-row">
-                <span
-                  id="this-week-completed-count"
-                  data-coverage-unknown={
-                    currentWeekSnapshot.isWeekCoverageUnknown ? 'true' : 'false'
-                  }
-                  className={`genki-plan-metric-value ${
-                    currentWeekSnapshot.isWeekCoverageUnknown ? 'text-[#8B8498]' : ''
-                  }`}
-                >
-                  {currentWeekSnapshot.isWeekCoverageUnknown
-                    ? '—'
-                    : currentWeekSnapshot.doneTaskCount}
-                </span>
-              </div>
-              <p id="this-week-metric-caption" className="genki-plan-metric-caption mt-[4px]">
-                {currentWeekSnapshot.isWeekCoverageUnknown
-                  ? currentWeekSnapshot.hasLoadFailure
-                    ? 'Unable to load records'
-                    : 'Records unavailable'
-                  : currentWeekSnapshot.doneTaskCount === 1
-                  ? 'task completed'
-                  : 'tasks completed'}
-              </p>
-            </div>
+            {/* 2b. Unified 3-column weekly summary (Active days, Tasks completed, Minutes completed) */}
+            {(() => {
+              const unknownLabel = currentWeekSnapshot.hasLoadFailure
+                ? 'Unable to load records'
+                : 'Records unavailable';
+              const isActiveDaysUnknown =
+                currentWeekSnapshot.hasLoadFailure ||
+                (currentWeekSnapshot.isWeekCoverageUnknown &&
+                  currentWeekSnapshot.activeDaysCount === 0);
+              const isTasksCompletedUnknown =
+                currentWeekSnapshot.hasLoadFailure || currentWeekSnapshot.isWeekCoverageUnknown;
+              const isMinutesCompletedUnknown =
+                currentWeekSnapshot.hasLoadFailure ||
+                (currentWeekSnapshot.isWeekCoverageUnknown &&
+                  currentWeekSnapshot.completedMinutes === 0);
+              return (
+                <WeekSummaryMetricsGrid
+                  containerId="this-week-summary-metric"
+                  cells={[
+                    {
+                      key: 'active_days',
+                      valueId: 'this-week-active-days-count',
+                      value: currentWeekSnapshot.activeDaysCount,
+                      label: 'Active days',
+                      isUnknown: isActiveDaysUnknown,
+                      unknownReason: unknownLabel,
+                    },
+                    {
+                      key: 'tasks_completed',
+                      valueId: 'this-week-completed-count',
+                      value: currentWeekSnapshot.doneTaskCount,
+                      label: 'Tasks',
+                      isUnknown: isTasksCompletedUnknown,
+                      unknownReason: unknownLabel,
+                    },
+                    {
+                      key: 'minutes_completed',
+                      valueId: 'this-week-completed-minutes-count',
+                      value: currentWeekSnapshot.completedMinutes,
+                      label: 'Minutes',
+                      isUnknown: isMinutesCompletedUnknown,
+                      unknownReason: unknownLabel,
+                    },
+                  ]}
+                />
+              );
+            })()}
 
             {/* 2c & 2d. Clickable 7-day Monday-Sunday track (defaults to local today) + single-day workout icons */}
             {(() => {
@@ -4246,6 +5111,11 @@ export function MyPlanView({
                     >
                       {displayedWorkoutTypes.map((row) => {
                         const displayLabel = getWorkoutDisplayLabel(row.key, row.label);
+                        const hasDuration =
+                          row.hasCompleteDurationData && row.trustworthyDurationMinutes > 0;
+                        const summaryText = hasDuration
+                          ? `${row.trustworthyDurationMinutes} min`
+                          : `${row.count}`;
                         const sessionWord = row.count === 1 ? 'session' : 'sessions';
                         return (
                           <div
@@ -4254,12 +5124,17 @@ export function MyPlanView({
                             data-workout-type-item={row.key}
                             data-workout-label={displayLabel}
                             data-workout-count={row.count}
-                            aria-label={`${displayLabel}, ${row.count} ${sessionWord}`}
+                            data-workout-minutes={hasDuration ? row.trustworthyDurationMinutes : 0}
+                            aria-label={
+                              hasDuration
+                                ? `${displayLabel}, ${row.trustworthyDurationMinutes} min`
+                                : `${displayLabel}, ${row.count} ${sessionWord}`
+                            }
                             className="genki-plan-workout-icon-item"
                           >
                             <WorkoutActivityIcon typeKey={row.key} size={20} className="shrink-0" />
                             <span aria-hidden="true" className="genki-plan-workout-icon-count">
-                              {row.count}
+                              {summaryText}
                             </span>
                           </div>
                         );
@@ -4285,163 +5160,212 @@ export function MyPlanView({
 
         <div aria-hidden="true" className="genki-plan-section-divider" />
 
-        {/* 3. Last week (strictly completed week; persistent inline layout across unanswered & answered states) */}
-        <section
-          id="plan-module-weekly-review"
-          data-review-week={weeklyReviewModel.weekStartKey}
-          data-review-state={
-            !weeklyReviewModel.hasReviewableWeek
-              ? 'first_week'
-              : weeklyReviewModel.fitAnswer && weeklyReviewModel.fitAnswerLabel
-              ? 'answered'
-              : 'unanswered'
-          }
-          aria-labelledby="plan-heading-weekly-review"
-          className="flex flex-col"
-        >
-          <div className="genki-plan-section-header-row">
-            <h2 id="plan-heading-weekly-review" className="genki-plan-section-title">
-              Last week
-            </h2>
-            <button
-              type="button"
-              id="weekly-review-view-btn"
-              aria-label={
-                weeklyReviewModel.hasReviewableWeek
-                  ? `View review for ${weeklyReviewModel.rangeLabel}`
-                  : 'View review'
-              }
-              onClick={() => openSecondaryModule('weekly_review', 'plan')}
-              className={
-                weeklyReviewModel.hasReviewableWeek
-                  ? 'genki-plan-section-date-chevron-btn'
-                  : 'genki-plan-section-chevron-btn'
-              }
-            >
-              {weeklyReviewModel.hasReviewableWeek && (
-                <span id="weekly-review-date-range">{weeklyReviewModel.rangeLabel}</span>
-              )}
-              <ChevronRight className="w-4 h-4 stroke-[2.2] shrink-0" aria-hidden="true" />
-            </button>
-          </div>
+        {/* 3. Last week (completed week, Day 7 check-in, or return after gap) */}
+        {(() => {
+          const showLastWeekCheckIn = Boolean(
+            weeklyReviewModel.hasReviewableWeek || isCycleDay7OrLater || isCycleGapReturn
+          );
+          const isFitWellSelected =
+            weeklyReviewModel.fitAnswer === 'about_right' ||
+            weeklyReviewModel.fitAnswer === 'room_for_more';
+          const isHardToFitSelected = weeklyReviewModel.fitAnswer === 'hard_to_fit_in';
 
-          {!weeklyReviewModel.hasReviewableWeek ? (
-            <p
-              id="weekly-review-first-week"
-              className="genki-plan-review-fact mt-[12px] text-[#706A7C]"
+          return (
+            <section
+              id="plan-module-weekly-review"
+              data-review-week={weeklyReviewModel.weekStartKey}
+              data-review-state={
+                !showLastWeekCheckIn
+                  ? 'first_week'
+                  : weeklyReviewModel.fitAnswer
+                  ? 'answered'
+                  : 'unanswered'
+              }
+              aria-labelledby="plan-heading-weekly-review"
+              className="flex flex-col"
             >
-              We’ll reflect after your first week.
-            </p>
-          ) : (
-            <>
-              {/* 1. Side-by-side factual metrics from weeklyReviewModel (no individual cards) */}
-              <div id="weekly-review-metrics" className="genki-plan-last-week-metrics">
-                <div className="genki-plan-last-week-metric-item">
-                  <span
-                    id="weekly-review-movement-days-count"
-                    data-coverage-unknown={isLastWeekMovementDaysUnknown ? 'true' : 'false'}
-                    aria-label={
-                      isLastWeekMovementDaysUnknown
-                        ? lastWeekReviewSnapshot.hasLoadFailure
-                          ? 'Unable to load records'
-                          : 'Records unavailable'
-                        : undefined
-                    }
-                    className={`genki-plan-last-week-metric-value ${
-                      isLastWeekMovementDaysUnknown
-                        ? 'genki-plan-last-week-metric-value-unknown'
-                        : ''
-                    }`}
-                  >
-                    {isLastWeekMovementDaysUnknown ? '—' : weeklyReviewModel.movementDaysCount}
-                  </span>
-                  <span className="genki-plan-last-week-metric-label">
-                    Days with movement
-                  </span>
-                </div>
-
-                <div className="genki-plan-last-week-metric-item">
-                  <span
-                    id="weekly-review-done-tasks-count"
-                    data-coverage-unknown={isLastWeekDoneTasksUnknown ? 'true' : 'false'}
-                    aria-label={
-                      isLastWeekDoneTasksUnknown
-                        ? lastWeekReviewSnapshot.hasLoadFailure
-                          ? 'Unable to load records'
-                          : 'Records unavailable'
-                        : undefined
-                    }
-                    className={`genki-plan-last-week-metric-value ${
-                      isLastWeekDoneTasksUnknown
-                        ? 'genki-plan-last-week-metric-value-unknown'
-                        : ''
-                    }`}
-                  >
-                    {isLastWeekDoneTasksUnknown ? '—' : weeklyReviewModel.doneTaskCount}
-                  </span>
-                  <span className="genki-plan-last-week-metric-label">
-                    Tasks completed
-                  </span>
-                </div>
+              <div className="genki-plan-section-header-row">
+                <h2 id="plan-heading-weekly-review" className="genki-plan-section-title">
+                  Last week
+                </h2>
+                <button
+                  type="button"
+                  id="weekly-review-view-btn"
+                  aria-label={
+                    weeklyReviewModel.hasReviewableWeek
+                      ? `View review for ${weeklyReviewModel.rangeLabel}`
+                      : 'View review'
+                  }
+                  onClick={() => openSecondaryModule('weekly_review', 'plan')}
+                  className={
+                    weeklyReviewModel.hasReviewableWeek
+                      ? 'genki-plan-section-date-chevron-btn'
+                      : 'genki-plan-section-chevron-btn'
+                  }
+                >
+                  {weeklyReviewModel.hasReviewableWeek && (
+                    <span id="weekly-review-date-range">{weeklyReviewModel.rangeLabel}</span>
+                  )}
+                  <ChevronRight className="w-4 h-4 stroke-[2.2] shrink-0" aria-hidden="true" />
+                </button>
               </div>
 
-              {/* 2. Main question (16px), 3 stacked emoji + short-label options, and 1-line subtle hint */}
-              <div id="weekly-review-feedback-block" className="mt-[16px] flex flex-col">
-                <p id="weekly-review-question" className="genki-plan-feedback-question">
-                  How did movement fit into your week?
+              {!showLastWeekCheckIn ? (
+                <p
+                  id="weekly-review-first-week"
+                  className="genki-plan-review-fact mt-[12px] text-[#706A7C]"
+                >
+                  We’ll reflect after your first week.
                 </p>
+              ) : (
+                <>
+                  {/* 1. Unified 3-column factual metrics when a completed calendar week exists */}
+                  {weeklyReviewModel.hasReviewableWeek &&
+                    (() => {
+                      const unknownLabel = lastWeekReviewSnapshot.hasLoadFailure
+                        ? 'Unable to load records'
+                        : 'Records unavailable';
+                      return (
+                        <WeekSummaryMetricsGrid
+                          containerId="weekly-review-metrics"
+                          cells={[
+                            {
+                              key: 'active_days',
+                              valueId: 'weekly-review-movement-days-count',
+                              value: weeklyReviewModel.movementDaysCount,
+                              label: 'Active days',
+                              isUnknown: isLastWeekMovementDaysUnknown,
+                              unknownReason: unknownLabel,
+                            },
+                            {
+                              key: 'tasks_completed',
+                              valueId: 'weekly-review-done-tasks-count',
+                              value: weeklyReviewModel.doneTaskCount,
+                              label: 'Tasks',
+                              isUnknown: isLastWeekDoneTasksUnknown,
+                              unknownReason: unknownLabel,
+                            },
+                            {
+                              key: 'minutes_completed',
+                              valueId: 'weekly-review-completed-minutes-count',
+                              value: weeklyReviewModel.completedMinutes,
+                              label: 'Minutes',
+                              isUnknown: isLastWeekCompletedMinutesUnknown,
+                              unknownReason: unknownLabel,
+                            },
+                          ]}
+                        />
+                      );
+                    })()}
 
-                <WeeklyEmojiSelector
-                  options={WEEKLY_FIT_EMOJI_OPTIONS}
-                  selectedValue={weeklyReviewModel.fitAnswer}
-                  onSelect={triggerPrimaryFitSelect}
-                  ariaLabelledBy="weekly-review-question"
-                  optionIdPrefix="weekly-review-option"
-                  className="mt-[10px]"
-                />
-
-                {weeklyReviewModel.fitAnswer && (
-                  <p
-                    id="weekly-review-fit-hint"
-                    role="status"
-                    aria-live="polite"
-                    className="genki-plan-feedback-hint"
-                  >
-                    {PRIMARY_WEEKLY_FIT_DISPLAY[weeklyReviewModel.fitAnswer].hint}
-                  </p>
-                )}
-
-                {/* Save error + Retry (preserves last saved selection) */}
-                {weeklyReviewSaveError && (
+                  {/* 2. First-week / gap return check-in question + 2 direct options */}
                   <div
-                    id="weekly-review-save-error"
-                    role="alert"
-                    className="mt-[10px] flex flex-wrap items-center justify-between gap-2"
+                    id="weekly-review-feedback-block"
+                    className={`${weeklyReviewModel.hasReviewableWeek ? 'mt-[16px]' : 'mt-[12px]'} flex flex-col`}
                   >
-                    <span className="text-[13px] font-medium leading-[18px] text-[#B42318]">
-                      {weeklyReviewSaveError}
-                    </span>
-                    {weeklyReviewFailedAnswer && (
+                    <p id="weekly-review-question" className="genki-plan-feedback-question">
+                      How did this fit into your week?
+                    </p>
+
+                    <div
+                      role="group"
+                      aria-labelledby="weekly-review-question"
+                      className="mt-[10px] grid grid-cols-2 gap-2.5"
+                    >
                       <button
                         type="button"
-                        id="weekly-review-retry-btn"
-                        onClick={() => triggerPrimaryFitSelect(weeklyReviewFailedAnswer)}
-                        className="genki-plan-control min-h-[44px] px-3 rounded-[10px] bg-[#EEEDF6] text-[#514C8C] text-[13px] font-semibold cursor-pointer"
+                        id="weekly-review-option-about_right"
+                        data-testid="last-week-fit-well-btn"
+                        aria-pressed={isFitWellSelected}
+                        onClick={() => triggerPrimaryFitSelect('about_right')}
+                        className={`min-h-[46px] px-3.5 rounded-[14px] text-[14px] font-semibold flex items-center justify-center gap-1.5 border transition-colors cursor-pointer ${
+                          isFitWellSelected
+                            ? 'bg-[#EEECF8] border-[#5E5BAE] text-[#45418C]'
+                            : 'bg-[#F6F5FA] border-[rgba(74,66,98,0.09)] text-[#302D3D] hover:bg-[#EFEBF7]'
+                        }`}
                       >
-                        Retry
+                        {isFitWellSelected && (
+                          <Check className="w-4 h-4 stroke-[2.5] shrink-0" aria-hidden="true" />
+                        )}
+                        <span>It fit well</span>
                       </button>
+
+                      <button
+                        type="button"
+                        id="weekly-review-option-hard_to_fit_in"
+                        data-testid="last-week-hard-to-fit-btn"
+                        aria-pressed={isHardToFitSelected}
+                        onClick={() => {
+                          triggerPrimaryFitSelect('hard_to_fit_in');
+                          openCycleReviewNova('hard_to_fit');
+                        }}
+                        className={`min-h-[46px] px-3.5 rounded-[14px] text-[14px] font-semibold flex items-center justify-center gap-1.5 border transition-colors cursor-pointer ${
+                          isHardToFitSelected
+                            ? 'bg-[#EEECF8] border-[#5E5BAE] text-[#45418C]'
+                            : 'bg-[#F6F5FA] border-[rgba(74,66,98,0.09)] text-[#302D3D] hover:bg-[#EFEBF7]'
+                        }`}
+                      >
+                        {isHardToFitSelected && (
+                          <Check className="w-4 h-4 stroke-[2.5] shrink-0" aria-hidden="true" />
+                        )}
+                        <span>Hard to fit</span>
+                      </button>
+                    </div>
+
+                    {isFitWellSelected && (
+                      <p
+                        id="weekly-review-fit-hint"
+                        role="status"
+                        aria-live="polite"
+                        className="genki-plan-feedback-hint"
+                      >
+                        Keeping your current plan.
+                      </p>
+                    )}
+
+                    {isHardToFitSelected && (
+                      <p
+                        id="weekly-review-fit-hint"
+                        role="status"
+                        aria-live="polite"
+                        className="genki-plan-feedback-hint"
+                      >
+                        Tap Hard to fit anytime to adjust with Nova.
+                      </p>
+                    )}
+
+                    {/* Save error + Retry (preserves last saved selection) */}
+                    {weeklyReviewSaveError && (
+                      <div
+                        id="weekly-review-save-error"
+                        role="alert"
+                        className="mt-[10px] flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <span className="text-[13px] font-medium leading-[18px] text-[#B42318]">
+                          {weeklyReviewSaveError}
+                        </span>
+                        {weeklyReviewFailedAnswer && (
+                          <button
+                            type="button"
+                            id="weekly-review-retry-btn"
+                            onClick={() => triggerPrimaryFitSelect(weeklyReviewFailedAnswer)}
+                            className="genki-plan-control min-h-[44px] px-3 rounded-[10px] bg-[#EEEDF6] text-[#514C8C] text-[13px] font-semibold cursor-pointer"
+                          >
+                            Retry
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
-                )}
-
-              </div>
-            </>
-          )}
-        </section>
+                </>
+              )}
+            </section>
+          );
+        })()}
       </div>
 
       {/* ============================================================ */}
-      {/* 4. Bottom Auxiliary Entries: History, Preferences, Health data */}
+      {/* 4. Bottom Auxiliary Entries: Preferences, Apple Health       */}
       {/* ============================================================ */}
       <section
         id="plan-auxiliary-entries"
@@ -4450,40 +5374,13 @@ export function MyPlanView({
       >
         <button
           type="button"
-          id="plan-entry-history"
-          onClick={() => openSecondaryModule('history', 'plan')}
-          className="genki-plan-control genki-plan-control-base w-full min-h-[44px] py-2 flex items-center justify-between gap-3 text-left transition-opacity active:opacity-70 cursor-pointer"
-        >
-          <span className="text-[15px] font-normal leading-[22px] text-[#1C1C1E]">
-            History
-          </span>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[13px] font-normal leading-[18px] text-[#6E6E78]">
-              {MONTH_NAMES[viewMonth]}
-            </span>
-            <ChevronRight className="w-4 h-4 text-[#6E6E78] stroke-[2]" />
-          </div>
-        </button>
-
-        <button
-          type="button"
           id="plan-entry-preferences"
           onClick={() => openSecondaryModule('preferences')}
           className="genki-plan-control genki-plan-control-base w-full min-h-[44px] py-2 flex items-center justify-between gap-3 text-left transition-opacity active:opacity-70 cursor-pointer"
         >
-          <div className="flex flex-col min-w-0">
-            <span className="text-[15px] font-normal leading-[22px] text-[#1C1C1E]">
-              Preferences
-            </span>
-            {confirmedPreferenceTags.length > 0 && (
-              <span
-                id="plan-entry-preferences-tags"
-                className="text-[13px] font-normal leading-[18px] text-[#6E6E78] truncate"
-              >
-                {confirmedPreferenceTags.join(' · ')}
-              </span>
-            )}
-          </div>
+          <span className="text-[15px] font-normal leading-[22px] text-[#1C1C1E]">
+            Preferences
+          </span>
           <div className="flex items-center gap-1.5 shrink-0">
             {checkMemories.length > 0 && (
               <span
@@ -4503,17 +5400,19 @@ export function MyPlanView({
           onClick={() => openSecondaryModule('health')}
           className="genki-plan-control genki-plan-control-base w-full min-h-[44px] py-2 flex items-center justify-between gap-3 text-left transition-opacity active:opacity-70 cursor-pointer"
         >
-          <span className="text-[15px] font-normal leading-[22px] text-[#1C1C1E]">
-            Health data
+          <span className="text-[15px] font-normal leading-[22px] text-[#1C1C1E] truncate">
+            Apple Health
           </span>
           <div className="flex items-center gap-1.5 shrink-0">
             <span
               id="plan-entry-health-status"
-              className="text-[13px] font-normal leading-[18px] text-[#6E6E78]"
+              className={`text-[13px] font-normal leading-[18px] ${
+                isEffectiveHealthConnected ? 'text-[#2B8A56]' : 'text-[#6E6E78]'
+              }`}
             >
-              Not connected
+              {isEffectiveHealthConnected ? 'Connected' : 'Not connected'}
             </span>
-            <ChevronRight className="w-4 h-4 text-[#6E6E78] stroke-[2]" />
+            <ChevronRight className="w-4 h-4 text-[#6E6E78] stroke-[2]" aria-hidden="true" />
           </div>
         </button>
       </section>
@@ -4578,7 +5477,7 @@ export function MyPlanView({
                         {selectedModule === 'goal' && 'About this goal'}
                         {selectedModule === 'history' && 'History'}
                         {selectedModule === 'preferences' && 'Preferences'}
-                        {selectedModule === 'health' && 'Health data'}
+                        {selectedModule === 'health' && 'Apple Health'}
                       </h3>
                     </div>
 
@@ -4692,8 +5591,6 @@ export function MyPlanView({
                       store={effectivePlanStore}
                       commitment={hasConfirmedCommitment ? effectiveCommitment : null}
                       activeHabit={activeRhythmHabit}
-                      referenceDate={referenceTodayDate}
-                      scrollToRhythmNonce={goalScrollToRhythmNonce}
                       onOpenAdjustInNova={openAdjustGoalInNova}
                       onOpenReviewInNova={openReviewGoalInNova}
                       onOpenNextStepInNova={openGoalNextStepInNova}
@@ -5029,102 +5926,94 @@ export function MyPlanView({
                   {/* Preferences secondary page is rendered directly above for sticky Save footer */}
 
                   {/* ======================================================= */}
-                  {/* SECONDARY PAGE 4: HEALTH DATA                           */}
+                  {/* SECONDARY PAGE 4: APPLE HEALTH SETTINGS                 */}
                   {/* ======================================================= */}
                   {selectedModule === 'health' && (
                     <div
                       id="health-data-secondary-page"
-                      data-health-connected={debugHealthConnected ? 'true' : 'false'}
+                      data-health-connected={isEffectiveHealthConnected ? 'true' : 'false'}
+                      data-healthkit-available={healthKitAvailable ? 'true' : 'false'}
                       className="flex flex-col gap-4 text-[#1C1C1E]"
                     >
                       <div
-                        id={debugHealthConnected ? 'health-data-connected-state' : 'health-data-empty-state'}
-                        className="p-4 rounded-[24px] bg-white border border-black/[0.04] shadow-[0_2px_12px_-4px_rgba(28,28,45,0.05)] flex flex-col gap-2"
+                        id={
+                          isEffectiveHealthConnected
+                            ? 'health-data-connected-state'
+                            : 'health-data-empty-state'
+                        }
+                        className="p-5 rounded-[24px] bg-white border border-black/[0.04] shadow-[0_2px_12px_-4px_rgba(28,28,45,0.05)] flex flex-col gap-4"
                       >
-                        <div className="flex items-center justify-between gap-2.5">
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <div
-                              className={`w-9 h-9 rounded-[12px] flex items-center justify-center shrink-0 ${
-                                debugHealthConnected
-                                  ? 'bg-[#E9F6EE] text-[#2B8A56]'
-                                  : 'bg-[#5E5BAE]/[0.08] text-[#5E5BAE]'
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div
+                            aria-hidden="true"
+                            className="w-11 h-11 rounded-[14px] bg-white border border-black/[0.08] shadow-[0_1px_3px_rgba(28,28,45,0.08)] flex items-center justify-center shrink-0"
+                          >
+                            <Heart className="w-[22px] h-[22px] text-[#FF2D55] fill-[#FF2D55]" strokeWidth={2} />
+                          </div>
+                          <div className="flex flex-col min-w-0">
+                            <h4 className="genki-plan-subheading text-[16px] font-semibold leading-[22px] text-[#1C1C1E]">
+                              Apple Health
+                            </h4>
+                            <span
+                              id="apple-health-connection-status"
+                              className={`text-[13px] leading-[18px] ${
+                                isEffectiveHealthConnected
+                                  ? 'font-medium text-[#2B8A56]'
+                                  : 'font-normal text-[#6E6E78]'
                               }`}
                             >
-                              <Heart className="w-4 h-4 stroke-[2]" />
-                            </div>
-                            <h4 className="genki-plan-subheading text-[15px] font-semibold leading-[22px] text-[#1C1C1E]">
-                              {debugHealthConnected
-                                ? 'Apple Health connected'
-                                : 'Apple Health not connected'}
-                            </h4>
-                          </div>
-                          {debugHealthConnected && (
-                            <span className="px-2.5 py-0.5 rounded-full bg-[#E9F6EE] text-[#2B8A56] text-[12px] font-semibold shrink-0">
-                              Synced
+                              {isEffectiveHealthConnected ? 'Connected' : 'Not connected'}
                             </span>
-                          )}
+                          </div>
                         </div>
 
-                        <p className="text-[13px] font-normal leading-[18px] text-[#6E6E78]">
-                          {debugHealthConnected
-                            ? 'Latest daily snapshot synced just now.'
-                            : 'Metrics stay empty until connected.'}
-                        </p>
-                      </div>
+                        {!healthKitAvailable && (
+                          <p
+                            id="apple-health-availability-note"
+                            className="text-[13px] font-normal leading-[18px] text-[#6E6E78]"
+                          >
+                            Available on iPhone
+                          </p>
+                        )}
 
-                      <div className="flex flex-col gap-2.5">
-                        <span className="text-[15px] font-semibold leading-[22px] text-[#1C1C1E]">
-                          Metrics
-                        </span>
+                        {healthAuthError && (
+                          <p
+                            role="alert"
+                            className="text-[13px] font-normal leading-[18px] text-[#9A3832]"
+                          >
+                            {healthAuthError}
+                          </p>
+                        )}
 
-                        <div className="rounded-[24px] p-4 bg-white border border-black/[0.04] shadow-[0_2px_12px_-4px_rgba(28,28,45,0.05)] flex flex-col divide-y divide-black/[0.06]">
-                          {HEALTH_METRICS_DEFINITIONS.map((metric) => {
-                            const IconComponent = metric.icon;
-                            const connectedMetricValues: Record<string, string> = {
-                              rhr: '62 bpm',
-                              sleep: '7.4 hrs',
-                              energy: '420 kcal',
-                              steps: '7,840',
-                            };
-                            return (
-                              <div
-                                key={metric.id}
-                                data-health-metric={metric.id}
-                                className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
-                              >
-                                <div className="flex items-center gap-3 min-w-0">
-                                  <div
-                                    className={`w-8 h-8 rounded-[10px] flex items-center justify-center shrink-0 ${
-                                      debugHealthConnected
-                                        ? 'bg-[#EFEBF9] text-[#5E5BAE]'
-                                        : 'bg-[#F2F2F7] text-[#6E6E78]'
-                                    }`}
-                                  >
-                                    <IconComponent className="w-4 h-4 stroke-[2]" />
-                                  </div>
-                                  <div className="flex flex-col min-w-0">
-                                    <span className="text-[15px] font-medium leading-[22px] text-[#1C1C1E]">
-                                      {metric.name}
-                                    </span>
-                                    <span className="text-[13px] leading-[18px] text-[#6E6E78]">
-                                      {metric.unit}
-                                    </span>
-                                  </div>
-                                </div>
-
-                                {debugHealthConnected ? (
-                                  <span className="text-[15px] font-semibold leading-[20px] text-[#1C1C1E] tabular-nums shrink-0">
-                                    {connectedMetricValues[metric.id] ?? '—'}
-                                  </span>
-                                ) : (
-                                  <span className="text-[13px] font-normal leading-[18px] text-[#6E6E78] shrink-0">
-                                    No data
-                                  </span>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
+                        {isEffectiveHealthConnected ? (
+                          <button
+                            type="button"
+                            id="apple-health-manage-btn"
+                            disabled={!healthKitAvailable || isAuthorizingHealth}
+                            onClick={handleManageAppleHealth}
+                            className={`w-full min-h-[46px] px-4 rounded-[14px] text-[15px] font-semibold transition-colors ${
+                              healthKitAvailable && !isAuthorizingHealth
+                                ? 'bg-[#F5F4FA] border border-black/[0.08] text-[#1C1C1E] hover:bg-[#ECEAF6] cursor-pointer'
+                                : 'bg-[#F2F2F7] border border-black/[0.05] text-[#8E8E93] cursor-not-allowed'
+                            }`}
+                          >
+                            Manage Access
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            id="apple-health-connect-btn"
+                            disabled={!healthKitAvailable || isAuthorizingHealth}
+                            onClick={handleConnectAppleHealth}
+                            className={`w-full min-h-[46px] px-4 rounded-[14px] text-[15px] font-semibold transition-colors ${
+                              healthKitAvailable && !isAuthorizingHealth
+                                ? 'bg-[#51489A] hover:bg-[#463E8A] text-white cursor-pointer'
+                                : 'bg-[#E5E5EA] text-[#8E8E93] cursor-not-allowed'
+                            }`}
+                          >
+                            Connect Apple Health
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
@@ -6733,6 +7622,92 @@ export function MyPlanView({
           return createPortal(memoryInfoPortal, phoneFrameRef.current);
         }
         return memoryInfoPortal;
+      })()}
+
+      {/* ============================================================ */}
+      {/* HOW CYCLE STATS WORK INFO MODAL                              */}
+      {/* ============================================================ */}
+      {(() => {
+        const cycleInfoPortal = (
+          <AnimatePresence>
+            {isCycleInfoModalOpen && (
+              <div className="absolute inset-0 z-65 flex items-center justify-center p-5 pointer-events-auto">
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  onClick={closeCycleInfoModal}
+                  className="absolute inset-0 bg-black/35 backdrop-blur-xs"
+                />
+
+                <motion.div
+                  id="current-cycle-info-modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="current-cycle-info-modal-title"
+                  initial={{ scale: 0.94, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  exit={{ scale: 0.94, opacity: 0 }}
+                  transition={{ type: 'spring', damping: 26, stiffness: 300 }}
+                  className="relative bg-white/95 backdrop-blur-2xl rounded-[24px] p-5 border border-black/[0.04] shadow-2xl z-10 w-full max-w-[335px] max-h-[82%] overflow-y-auto overscroll-contain flex flex-col gap-3.5 text-[#1C1C1E]"
+                >
+                  <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-black/[0.06]">
+                    <h4
+                      id="current-cycle-info-modal-title"
+                      className="text-[17px] font-semibold leading-[23px] tracking-[-0.015em] text-[#1C1C1E]"
+                    >
+                      How cycle stats work
+                    </h4>
+                    <button
+                      type="button"
+                      id="current-cycle-info-close-btn"
+                      onClick={closeCycleInfoModal}
+                      className="w-11 h-11 min-w-[44px] min-h-[44px] -mr-2 -my-2 rounded-full bg-[#F2F2F7] hover:bg-[#E5E5EA] flex items-center justify-center text-[#1C1C1E] cursor-pointer transition-colors shrink-0"
+                      aria-label="Close"
+                    >
+                      <X className="w-4 h-4 stroke-[2.2]" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  <div
+                    id="current-cycle-info-modal-body"
+                    className="flex flex-col gap-3.5 text-[14px] leading-[20px] text-[#524C63]"
+                  >
+                    <p>
+                      <strong className="block font-semibold text-[#1C1C1E] mb-0.5">
+                        Cycle days
+                      </strong>
+                      The chart starts on Day 1 of your cycle. The highlighted day shows where you are now.
+                    </p>
+                    <p>
+                      <strong className="block font-semibold text-[#1C1C1E] mb-0.5">
+                        Completed
+                      </strong>
+                      Each fully completed and saved activity card counts once, even if it contains several movements. Partial sessions and repeats of the same card don’t increase this count.
+                    </p>
+                    <p>
+                      <strong className="block font-semibold text-[#1C1C1E] mb-0.5">
+                        Projected
+                      </strong>
+                      The dashed line estimates how many cards you’ll complete by the end of the cycle if your current average pace continues.
+                    </p>
+                    <p>
+                      <strong className="block font-semibold text-[#1C1C1E] mb-0.5">
+                        Reference pace
+                      </strong>
+                      The shaded band shows what 3–5 completed cards per week looks like over the cycle. It’s a guide, with no minimum required.
+                    </p>
+                  </div>
+                </motion.div>
+              </div>
+            )}
+          </AnimatePresence>
+        );
+
+        if (phoneFrameRef?.current) {
+          return createPortal(cycleInfoPortal, phoneFrameRef.current);
+        }
+        return cycleInfoPortal;
       })()}
 
       {/* ============================================================ */}

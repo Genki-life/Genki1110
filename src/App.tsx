@@ -30,11 +30,14 @@ import {
   toLocalDateKey,
 } from './utils/weeklyPlanStore';
 import {
+  PhaseCommitmentRecord,
   PlanFoundationStore,
   addExerciseSession,
+  adjustGoalCommitment,
   clearRecordsForDate,
   completeTaskCard,
   createEmptyPlanFoundationStore,
+  hasConfirmedPhaseCommitment,
   loadPlanFoundationStore,
   mapActivityCategoryToExerciseType,
   projectLegacyActivityRecords,
@@ -63,12 +66,48 @@ import {
   PreferenceItem,
   loadPreferences,
   resetPreviewPreferences,
+  savePreferences,
 } from './utils/preferencesStore';
 import {
+  ActiveGoalRecommendationContext,
+  Day0RecommendationContext,
   buildPreferenceAwareTodayPlans,
   extractConfirmedPreferenceProfile,
   pickPreferenceAwareAlternative,
 } from './utils/preferenceSuggestions';
+import {
+  createDefaultFirstGoalDraft,
+  type GoalDraftValues,
+} from './components/FirstGoalNovaConversation';
+import { Day0OnboardingView } from './components/Day0OnboardingView';
+import {
+  PostGoalSetupFlowView,
+  type WidgetPreviewCycleSnapshot,
+} from './components/PostGoalSetupFlowView';
+import {
+  PostGoalSetupState,
+  getNextPendingSetupStep,
+  hasPostGoalSetupStarted,
+  isPostGoalSetupComplete,
+  loadPostGoalSetupState,
+  resetPostGoalSetupState,
+  savePostGoalSetupState,
+} from './utils/postGoalSetupStore';
+import { computeCycleRhythmModel } from './utils/cycleRhythmModel';
+import { syncEligibleSessionToAppleHealth } from './utils/appleHealthBridge';
+import {
+  ContextOptionId,
+  Day0OnboardingState,
+  FocusOptionId,
+  OnboardingStepId,
+  RoutineAnchorOptionId,
+  getLocalTimeOfDayPeriod,
+  loadOnboardingState,
+  resetOnboardingState,
+  saveOnboardingState,
+  syncOnboardingAnswersToPreferences,
+  toggleRoutineAnchorSelection,
+} from './utils/onboardingStore';
 import {
   PlanActivityStep,
   formatComboMetaSummary,
@@ -94,6 +133,20 @@ import type {
   PlanNovaChatRequest,
   PlanNovaChatTextEvent,
 } from './components/PlanNovaChatWidgets';
+import {
+  DISCOMFORT_AREA_CHIPS,
+  type DiscomfortArea,
+  EMPTY_TODAY_FILTER_CONSTRAINTS,
+  type TodayFilterConstraints,
+  buildNovaConstraintConfirmation,
+  filterAndRankPlansWithConstraints,
+  getInitialTodayNovaOptions,
+  getPostFilterNovaOptions,
+  getTimeOfDayNovaGreeting,
+  hasActiveConstraints,
+  mergeConstraints,
+  parseNaturalLanguageConstraints,
+} from './utils/todayNovaFilter';
 import { DebugLauncherDrawer } from './components/DebugLauncherDrawer';
 import {
   DEBUG_NOVA_ATTACHMENT_IMAGE_DATA_URL,
@@ -181,6 +234,9 @@ interface PlanItem {
   featuredDefault?: boolean;
   activityKey?: string;
   place?: 'home' | 'outdoors' | 'gym';
+  seatedOnly?: boolean;
+  bodyAreas?: DiscomfortArea[];
+  isL1Light?: boolean;
 }
 
 const LUNCH_BREAK_RESET_PLAN: PlanItem = {
@@ -202,6 +258,9 @@ const LUNCH_BREAK_RESET_PLAN: PlanItem = {
   featuredDefault: true,
   activityKey: 'walking',
   place: 'outdoors',
+  seatedOnly: false,
+  bodyAreas: ['shoulders', 'ankles', 'knees'],
+  isL1Light: true,
   activities: [
     {
       id: 'lbr-guided-breathing',
@@ -252,6 +311,9 @@ const DEFAULT_WALK_PLAN: PlanItem = {
   durationMinutes: 15,
   activityKey: 'walking',
   place: 'outdoors',
+  seatedOnly: false,
+  bodyAreas: ['knees', 'ankles', 'hips'],
+  isL1Light: false,
   activities: [
     {
       id: 'walk-ankle-circles',
@@ -290,8 +352,11 @@ const STRETCH_PLAN: PlanItem = {
   mediaType: 'article',
   activityCategory: 'stretch',
   durationMinutes: 5,
-  activityKey: 'stretching',
+  activityKey: 'flexibility',
   place: 'home',
+  seatedOnly: false,
+  bodyAreas: ['neck', 'shoulders', 'back', 'hips'],
+  isL1Light: true,
   activities: [
     {
       id: 'str-neck-tilt',
@@ -331,8 +396,11 @@ const MOBILITY_PLAN: PlanItem = {
   activityCategory: 'stretch',
   durationMinutes: 10,
   featuredDefault: true,
-  activityKey: 'stretching',
+  activityKey: 'flexibility',
   place: 'home',
+  seatedOnly: false,
+  bodyAreas: ['neck', 'shoulders', 'wrists', 'back', 'knees', 'hips', 'ankles'],
+  isL1Light: false,
   activities: [
     {
       id: 'desk-neck-tilts',
@@ -449,6 +517,9 @@ const YOGA_FLOW_PLAN: PlanItem = {
   featuredDefault: true,
   activityKey: 'yoga',
   place: 'home',
+  seatedOnly: false,
+  bodyAreas: ['back', 'hips', 'shoulders', 'knees', 'wrists'],
+  isL1Light: false,
   activities: [
     {
       id: 'home-ribcage-breath',
@@ -567,6 +638,9 @@ const CYCLING_PLAN: PlanItem = {
   durationMinutes: 15,
   activityKey: 'cycling',
   place: 'outdoors',
+  seatedOnly: false,
+  bodyAreas: ['knees', 'hips', 'ankles'],
+  isL1Light: false,
   activities: [
     {
       id: 'cyc-warmup',
@@ -607,6 +681,9 @@ const STRENGTH_HOME_PLAN: PlanItem = {
   durationMinutes: 15,
   activityKey: 'strength',
   place: 'home',
+  seatedOnly: false,
+  bodyAreas: ['knees', 'hips', 'shoulders', 'wrists'],
+  isL1Light: false,
   activities: [
     {
       id: 'strh-march',
@@ -647,6 +724,9 @@ const GYM_STRENGTH_PLAN: PlanItem = {
   durationMinutes: 25,
   activityKey: 'strength',
   place: 'gym',
+  seatedOnly: false,
+  bodyAreas: ['back', 'knees', 'shoulders', 'wrists'],
+  isL1Light: false,
   activities: [
     {
       id: 'gym-warmup',
@@ -685,35 +765,373 @@ const BREATH_RESET_PLAN: PlanItem = {
   mediaType: 'article',
   activityCategory: 'other',
   durationMinutes: 3,
-  activityKey: 'other',
+  activityKey: 'breathing',
   place: 'home',
+  seatedOnly: true,
+  bodyAreas: [],
+  isL1Light: true,
   activities: [
     {
       id: 'br-posture',
+      movementId: 'br-posture',
       name: 'Shoulder drop & posture check',
       durationSeconds: 60,
+      mode: 'timer',
+      guidance: 'pose_loop',
       instruction: 'Plant both feet flat and let your jaw and shoulders unclench.',
     },
     {
       id: 'br-exhale',
+      movementId: 'br-exhale',
       name: 'Slow 4-6 exhale breathing',
       durationSeconds: 120,
+      mode: 'timer',
+      guidance: 'rhythm_orb',
+      breathCycleSeconds: { inhale: 4, exhale: 6 },
       instruction: 'Inhale gently for 4 counts, then exhale smoothly for 6 counts.',
+    },
+  ],
+};
+
+const TAI_CHI_PLAN: PlanItem = {
+  id: 'tai-chi-flow',
+  title: 'Tai chi cloud hands flow',
+  bubblePrompt: 'How about a 6-min tai chi cloud hands flow?',
+  subtitle: 'Slow, rooted weight shifts and flowing arm circles to calm tension without strain.',
+  fullDescription:
+    'A gentle 6-minute Eastern mindful movement flow combining seated eight-brocade breathing with unhurried Tai Chi cloud hands.',
+  detailTitle: 'Tai chi cloud hands flow',
+  audioTitle: 'Mindful Tai Chi Flow',
+  audioSubtitle: '2 activities · 6 min',
+  tip1: 'Keep your knees soft and move from your waist rather than forcing your shoulders.',
+  tip2: 'Let your breath stay smooth and natural throughout every shift.',
+  thumbnailUrl: shoulderNeckPoseSvgUrl,
+  mediaType: 'article',
+  activityCategory: 'stretch',
+  durationMinutes: 6,
+  activityKey: 'taichi',
+  place: 'home',
+  seatedOnly: false,
+  bodyAreas: ['shoulders', 'hips', 'knees'],
+  isL1Light: true,
+  activities: [
+    {
+      id: 'tc-cloud-hands',
+      movementId: 'tc-cloud-hands',
+      name: 'Tai chi cloud hands',
+      durationSeconds: 180,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      poseVariant: 'twist',
+      instruction: 'Shift weight smoothly from side to side while sweeping your hands in slow, soft arcs.',
+    },
+    {
+      id: 'tc-seated-brocade',
+      movementId: 'tc-seated-brocade',
+      name: 'Seated eight-brocade reach',
+      durationSeconds: 180,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      poseVariant: 'side_reach',
+      instruction: 'Interlace your fingers, press gently overhead on an inhale, and soften down on the exhale.',
+    },
+  ],
+};
+
+const ENERGY_RELEASE_PLAN: PlanItem = {
+  id: 'energy-release-flow',
+  title: 'Upbeat energy release',
+  bubblePrompt: 'How about a 6-min upbeat energy release?',
+  subtitle: 'Light rhythmic stepping and arm swings right where you stand to shake off sluggishness.',
+  fullDescription:
+    'A quick 6-minute energy lift mixing a gentle march in place with an easy rhythmic sway to refresh mood and circulation.',
+  detailTitle: 'Upbeat energy release',
+  audioTitle: 'Gentle Rhythm Lift',
+  audioSubtitle: '2 activities · 6 min',
+  tip1: 'Keep the tempo comfortable—just enough bounce to wake up your legs and posture.',
+  tip2: 'Works barefoot or in sneakers with zero extra space required.',
+  thumbnailUrl: discoverEveningUrl,
+  mediaType: 'article',
+  activityCategory: 'walk',
+  durationMinutes: 6,
+  activityKey: 'energyrelease',
+  place: 'home',
+  seatedOnly: false,
+  bodyAreas: ['knees', 'ankles', 'hips'],
+  isL1Light: true,
+  activities: [
+    {
+      id: 'er-gentle-march',
+      movementId: 'er-gentle-march',
+      name: 'Gentle march in place',
+      durationSeconds: 180,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      poseVariant: 'lunge',
+      instruction: 'Lift each knee comfortably in rhythm and let your arms swing loosely.',
+    },
+    {
+      id: 'er-rhythm-sway',
+      movementId: 'er-rhythm-sway',
+      name: 'Easy rhythm sway',
+      durationSeconds: 180,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      poseVariant: 'side_reach',
+      instruction: 'Step side to side lightly and roll your shoulders to release pent-up tension.',
+    },
+  ],
+};
+
+const DESK_SEATED_RELEASE_PLAN: PlanItem = {
+  id: 'desk-seated-release',
+  title: 'Seated neck & back release',
+  bubblePrompt: 'How about a 3-min seated neck & back release?',
+  subtitle: 'Discreet seated neck, shoulder, and upper-back moves right at your desk.',
+  fullDescription:
+    'A discreet 3-minute desk sequence to ease tight neck, shoulder, and upper-back tension from prolonged sitting—no standing up or extra room needed.',
+  detailTitle: 'Seated neck & back release',
+  audioTitle: 'Seated Desk Release',
+  audioSubtitle: '3 activities · 3 min',
+  tip1: 'Keep both feet planted flat and let your shoulders drop away from your ears.',
+  tip2: 'Move gently within a comfortable range; zero extra space or standing required.',
+  thumbnailUrl: shoulderNeckPoseSvgUrl,
+  mediaType: 'article',
+  activityCategory: 'stretch',
+  durationMinutes: 3,
+  activityKey: 'flexibility',
+  place: 'home',
+  seatedOnly: true,
+  bodyAreas: ['neck', 'shoulders', 'back'],
+  isL1Light: true,
+  activities: [
+    {
+      id: 'dsr-neck-tilts',
+      movementId: 'desk-neck-tilts',
+      name: 'Neck side tilts',
+      durationSeconds: 60,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      switchSides: true,
+      poseVariant: 'neck_tilt',
+      instruction: 'Drop one ear softly toward your shoulder to ease side-of-neck stiffness.',
+    },
+    {
+      id: 'dsr-shoulder-drops',
+      movementId: 'desk-shoulder-drops',
+      name: 'Slow shoulder drops',
+      durationSeconds: 60,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      poseVariant: 'neck_tilt',
+      instruction: 'Inhale your shoulders up lightly, then exhale and let them melt down.',
+    },
+    {
+      id: 'dsr-seated-twist',
+      movementId: 'desk-seated-twist',
+      name: 'Upper-back seated twist',
+      durationSeconds: 60,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      switchSides: true,
+      poseVariant: 'twist',
+      instruction: 'Rest one hand on your opposite knee and turn your upper back gently side to side.',
+    },
+  ],
+};
+
+const SEATED_CHAIR_YOGA_PLAN: PlanItem = {
+  id: 'seated-chair-yoga',
+  title: 'Seated chair yoga',
+  bubblePrompt: 'How about a 5-min seated chair yoga flow?',
+  subtitle: 'Gentle seated stretches to open your spine and hips right from your chair.',
+  fullDescription:
+    'A calm 5-minute chair yoga sequence combining seated cat-cow, easy side reaches, and a grounded hip release without leaving your seat.',
+  detailTitle: 'Seated chair yoga',
+  audioTitle: 'Seated Chair Yoga',
+  audioSubtitle: '3 activities · 5 min',
+  tip1: 'Sit tall near the front half of your chair with both feet resting flat on the floor.',
+  tip2: 'Move slowly with your breath—no mat or standing space needed.',
+  thumbnailUrl: stretchPoseSvgUrl,
+  mediaType: 'article',
+  activityCategory: 'stretch',
+  durationMinutes: 5,
+  activityKey: 'yoga',
+  place: 'home',
+  seatedOnly: true,
+  bodyAreas: ['hips', 'back', 'shoulders'],
+  isL1Light: true,
+  activities: [
+    {
+      id: 'scy-cat-cow',
+      movementId: 'seated-cat-cow',
+      name: 'Seated cat-cow',
+      durationSeconds: 90,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      poseVariant: 'fold',
+      instruction: 'Rest hands on knees; arch your chest gently on an inhale, then round softly on the exhale.',
+    },
+    {
+      id: 'scy-side-reach',
+      movementId: 'seated-side-reach',
+      name: 'Seated side reach',
+      durationSeconds: 90,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      switchSides: true,
+      poseVariant: 'side_reach',
+      instruction: 'Lift one arm overhead and lean comfortably to lengthen your side body.',
+    },
+    {
+      id: 'scy-hip-release',
+      movementId: 'seated-hip-release',
+      name: 'Seated figure-four release',
+      durationSeconds: 120,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      switchSides: true,
+      poseVariant: 'lunge',
+      instruction: 'Cross one ankle softly over the opposite knee and breathe slowly into your outer hip.',
     },
   ],
 };
 
 const MOVEMENT_SUGGESTION_POOL: PlanItem[] = [
   LUNCH_BREAK_RESET_PLAN,
+  DESK_SEATED_RELEASE_PLAN,
+  BREATH_RESET_PLAN,
+  SEATED_CHAIR_YOGA_PLAN,
+  STRETCH_PLAN,
+  TAI_CHI_PLAN,
+  ENERGY_RELEASE_PLAN,
   MOBILITY_PLAN,
   YOGA_FLOW_PLAN,
   CYCLING_PLAN,
   DEFAULT_WALK_PLAN,
-  STRETCH_PLAN,
   STRENGTH_HOME_PLAN,
   GYM_STRENGTH_PLAN,
-  BREATH_RESET_PLAN,
 ];
+
+function inferBodyAreasFromGoalMovements(
+  text: string
+): Array<'neck' | 'shoulders' | 'back' | 'knees' | 'wrists' | 'hips' | 'ankles'> {
+  const lower = text.toLowerCase();
+  const areas = new Set<
+    'neck' | 'shoulders' | 'back' | 'knees' | 'wrists' | 'hips' | 'ankles'
+  >();
+  if (/\b(neck|trap|cervical)\b/.test(lower)) areas.add('neck');
+  if (/\b(shoulder|chest|trap|arm)\b/.test(lower)) areas.add('shoulders');
+  if (/\b(back|spine|twist|cat-cow)\b/.test(lower)) areas.add('back');
+  if (/\b(wrist|hand|forearm)\b/.test(lower)) areas.add('wrists');
+  if (/\b(knee|squat|lunge|walk|march)\b/.test(lower)) areas.add('knees');
+  if (/\b(hip|glute)\b/.test(lower)) areas.add('hips');
+  if (/\b(ankle|heel|calf|walk)\b/.test(lower)) areas.add('ankles');
+  return Array.from(areas);
+}
+
+function buildGoalRoutinePlanItem(
+  commitment: PhaseCommitmentRecord | null | undefined,
+  isUserGoal: boolean
+): PlanItem | null {
+  if (!isUserGoal || !hasConfirmedPhaseCommitment(commitment)) return null;
+  if (!commitment.whatYouDo && (!commitment.movements || commitment.movements.length === 0)) {
+    return null;
+  }
+
+  const durationMinutes =
+    typeof commitment.durationMinutes === 'number' && commitment.durationMinutes > 0
+      ? Math.round(commitment.durationMinutes)
+      : 3;
+  const whatLabel = commitment.whatYouDo?.trim() || `${durationMinutes}-min seated desk release`;
+  const title = whatLabel.charAt(0).toUpperCase() + whatLabel.slice(1);
+  const whenCue = commitment.whenCue?.trim() || 'weekday afternoon work breaks';
+  const seatedOnly = commitment.seatedOnly ?? /\b(seated|chair|desk)\b/i.test(whatLabel);
+  const rawMovements =
+    commitment.movements && commitment.movements.length > 0
+      ? commitment.movements
+      : [
+          { name: 'Upper trap stretch', durationSeconds: Math.round((durationMinutes * 60) / 3) },
+          { name: 'Chest opener', durationSeconds: Math.round((durationMinutes * 60) / 3) },
+          { name: 'Wrist release', durationSeconds: Math.round((durationMinutes * 60) / 3) },
+        ];
+
+  const activities: PlanActivityStep[] = rawMovements.map((move, idx) => {
+    const lower = move.name.toLowerCase();
+    const poseVariant: PlanActivityStep['poseVariant'] = lower.includes('chest')
+      ? 'side_reach'
+      : lower.includes('wrist')
+      ? 'fold'
+      : lower.includes('twist')
+      ? 'twist'
+      : 'neck_tilt';
+    const secs =
+      typeof move.durationSeconds === 'number' && move.durationSeconds > 0
+        ? Math.round(move.durationSeconds)
+        : Math.max(20, Math.round((durationMinutes * 60) / rawMovements.length));
+    return {
+      id: `goal-move-${idx}-${lower.replace(/[^a-z0-9]+/g, '-')}`,
+      movementId: `goal-move-${idx}`,
+      name: move.name,
+      durationSeconds: secs,
+      mode: 'timer',
+      guidance: 'pose_loop',
+      switchSides: lower.includes('trap') || lower.includes('neck') || lower.includes('wrist'),
+      poseVariant,
+      instruction: lower.includes('trap')
+        ? 'Tilt one ear gently toward your shoulder while letting the opposite shoulder soften down.'
+        : lower.includes('chest')
+        ? 'Roll your shoulders back and open across your collarbones with an easy breath.'
+        : lower.includes('wrist')
+        ? 'Circle your wrists slowly and extend each forearm gently to release desk tension.'
+        : 'Move slowly within a comfortable range and keep your breath relaxed.',
+    };
+  });
+
+  const combinedText = `${commitment.summary} ${whatLabel} ${rawMovements
+    .map((m) => m.name)
+    .join(' ')}`;
+
+  return {
+    id: 'goal-active-routine',
+    title,
+    bubblePrompt: `Ready for your ${whatLabel.toLowerCase()}?`,
+    subtitle: `Part of ${commitment.summary} · ${whenCue}.`,
+    fullDescription: `A ${durationMinutes}-minute routine tailored to your ${commitment.summary} plan during ${whenCue.toLowerCase()}.`,
+    detailTitle: title,
+    audioTitle: commitment.summary,
+    audioSubtitle: `${activities.length} activities · ${durationMinutes} min`,
+    tip1: seatedOnly
+      ? 'Stay comfortably seated with both feet flat and let your shoulders drop.'
+      : 'Keep the pace unhurried and comfortable throughout.',
+    tip2: `Designed for your ${whenCue.toLowerCase()}.`,
+    thumbnailUrl: shoulderNeckPoseSvgUrl,
+    mediaType: 'article',
+    activityCategory: /\bwalk\b/i.test(combinedText) ? 'walk' : 'stretch',
+    durationMinutes,
+    activityKey: /\bwalk\b/i.test(combinedText) ? 'walking' : 'flexibility',
+    place: seatedOnly ? 'home' : 'outdoors',
+    seatedOnly,
+    bodyAreas: inferBodyAreasFromGoalMovements(combinedText),
+    isL1Light: true,
+    activities,
+  };
+}
+
+function extractActiveGoalContext(
+  commitment: PhaseCommitmentRecord | null | undefined,
+  isUserGoal: boolean
+): ActiveGoalRecommendationContext | null {
+  if (!isUserGoal || !hasConfirmedPhaseCommitment(commitment)) return null;
+  return {
+    focus: commitment.summary,
+    whatYouDo: commitment.whatYouDo ?? commitment.strategies?.[0]?.regularAction ?? null,
+    whenCue: commitment.whenCue ?? commitment.strategies?.[0]?.cueTiming ?? null,
+    movements: commitment.movements?.map((m) => m.name) ?? [],
+    durationMinutes: commitment.durationMinutes ?? null,
+    seatedOnly: commitment.seatedOnly ?? null,
+  };
+}
 
 const TOMORROW_WALK_PLAN: PlanItem = {
   id: 'tomorrow',
@@ -1610,8 +2028,20 @@ function CardContentWipeRow({
 // Chat Action Chip
 interface ChatActionOption {
   label: string;
-  action: 'accept' | 'show_another' | 'focus_input' | 'keep_plan' | 'skip_task';
+  action:
+    | 'accept'
+    | 'show_another'
+    | 'focus_input'
+    | 'keep_plan'
+    | 'skip_task'
+    | 'nova_filter_3min'
+    | 'nova_filter_seated'
+    | 'nova_filter_uncomfortable'
+    | 'nova_avoid_area'
+    | 'see_updated_activities'
+    | 'nova_reset_filters';
   targetPlan?: PlanItem;
+  avoidAreas?: DiscomfortArea[];
   primary?: boolean;
 }
 
@@ -1635,7 +2065,7 @@ const GENKI_MOBILE_UI_STYLES = `
 .genki-mobile-body {font-size:15px;font-weight:400;line-height:22px;}
 .genki-mobile-meta {font-size:13px;font-weight:400;line-height:18px;}
 .genki-mobile-control {min-height:44px;min-width:44px;font-size:15px;font-weight:500;line-height:20px;touch-action:manipulation;transition:background-color 150ms ease,color 150ms ease,opacity 150ms ease;}
-.genki-mobile-control:focus-visible,.genki-mobile-focus:focus-visible,.genki-mobile-input:focus-visible {outline:2px solid #5E5BAE;outline-offset:2px;}
+.genki-mobile-control:focus-visible,.genki-mobile-focus:focus-visible {outline:2px solid #5E5BAE;outline-offset:2px;}
 .genki-mobile-control:disabled {opacity:.45;cursor:not-allowed;}
 .genki-mobile-control:not(:disabled):active {opacity:.75;}
 .genki-mobile-primary {min-height:48px;border-radius:14px;padding:12px 16px;background:#5E5BAE;color:white;font-weight:600;box-shadow:none;display:inline-flex;align-items:center;justify-content:center;}
@@ -1650,8 +2080,6 @@ const GENKI_MOBILE_UI_STYLES = `
 .genki-mobile-send svg {width:20px;height:20px;}
 .genki-mobile-chat-entry {font-size:15px;font-weight:500;line-height:22px;}
 .genki-mobile-input {font-size:16px;line-height:22px;min-height:44px;min-width:0;}
-#discover-feed-scroll > div > article {padding:18px;}
-#discover-detail-sheet .genki-mobile-section-title {margin:0;}
 .genki-chat-attach-btn {width:44px;height:44px;min-width:44px;min-height:44px;flex-shrink:0;border-radius:50%;background:transparent;border:none;color:#70677F;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;touch-action:manipulation;transition:background-color 150ms ease;}
 .genki-chat-attach-btn:active {background:rgba(112,103,127,0.08);}
 .genki-chat-attach-btn:focus-visible {outline:2px solid #5E5BAE;outline-offset:2px;}
@@ -1790,13 +2218,152 @@ export default function App() {
   const restRecordsRef = useRef(restRecords);
   restRecordsRef.current = restRecords;
 
+  // Day 0 Onboarding state (no login; persists local anonymous user ID & step resume)
+  const hasExplicitDeepLinkTab = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get('tab')?.trim().toLowerCase() ?? '';
+      return (tab === 'plan' || tab === 'discover') && !isPreviewResetRequestedFromUrl();
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const initialOnboardingRef = useRef<Day0OnboardingState | null>(null);
+  if (initialOnboardingRef.current === null) {
+    initialOnboardingRef.current =
+      activePreviewProfileId && isPreviewResetRequestedFromUrl()
+        ? resetOnboardingState(activePreviewProfileId)
+        : loadOnboardingState(activePreviewProfileId);
+  }
+  const [onboardingState, setOnboardingState] = useState<Day0OnboardingState>(
+    () => initialOnboardingRef.current!
+  );
+  const onboardingStateRef = useRef<Day0OnboardingState>(onboardingState);
+  onboardingStateRef.current = onboardingState;
+
+  // Post-first-practice + first-goal 3-step setup state (Daily Reminder -> Widget Guide -> Apple Health)
+  const initialPostGoalSetupRef = useRef<PostGoalSetupState | null>(null);
+  if (initialPostGoalSetupRef.current === null) {
+    initialPostGoalSetupRef.current =
+      activePreviewProfileId && isPreviewResetRequestedFromUrl()
+        ? resetPostGoalSetupState(activePreviewProfileId)
+        : loadPostGoalSetupState(activePreviewProfileId);
+  }
+  const [postGoalSetupState, setPostGoalSetupState] = useState<PostGoalSetupState>(
+    () => initialPostGoalSetupRef.current!
+  );
+  const postGoalSetupStateRef = useRef<PostGoalSetupState>(postGoalSetupState);
+  postGoalSetupStateRef.current = postGoalSetupState;
+
+  const [isPostGoalSetupOpen, setIsPostGoalSetupOpen] = useState<boolean>(() => {
+    const initialSetup = initialPostGoalSetupRef.current!;
+    const initCommitment = initialPlanStoreRef.current!.commitment;
+    const initHasUserGoal = Boolean(
+      hasConfirmedPhaseCommitment(initCommitment) &&
+        !(activePreviewProfileId && initCommitment?.id?.startsWith('preview-commitment::'))
+    );
+    const initHasFirstPractice = Boolean(initialOnboardingRef.current?.firstPracticeCompletedAt);
+    return (
+      initHasUserGoal &&
+      initHasFirstPractice &&
+      hasPostGoalSetupStarted(initialSetup) &&
+      !isPostGoalSetupComplete(initialSetup)
+    );
+  });
+
+  const updatePostGoalSetupState = useCallback(
+    (updater: (prev: PostGoalSetupState) => PostGoalSetupState): PostGoalSetupState => {
+      const next = updater(postGoalSetupStateRef.current);
+      postGoalSetupStateRef.current = next;
+      setPostGoalSetupState(next);
+      if (!isDebugModeRef.current) {
+        savePostGoalSetupState(next, activePreviewProfileId);
+      }
+      return next;
+    },
+    [activePreviewProfileId]
+  );
+
+  const maybeOpenPostGoalSetupFlow = useCallback(() => {
+    if (isDebugModeRef.current) return;
+    if (!onboardingStateRef.current.firstPracticeCompletedAt) return;
+    if (!hasUserSetGoalRef.current) return;
+    const nextStep = getNextPendingSetupStep(postGoalSetupStateRef.current);
+    if (!nextStep) return;
+    setIsPostGoalSetupOpen(true);
+  }, []);
+
+  const handleFinishPostGoalSetupToPlan = useCallback(() => {
+    setIsPostGoalSetupOpen(false);
+    setActiveTab('Plan');
+    setSelectedNavTab('Plan');
+  }, []);
+
+  const hasAutoResumedPostGoalSetupRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (hasAutoResumedPostGoalSetupRef.current) return;
+    if (isDebugMode) return;
+    const isGoalReady = Boolean(
+      hasConfirmedPhaseCommitment(planStore.commitment) &&
+        !(activePreviewProfileId && planStore.commitment?.id?.startsWith('preview-commitment::'))
+    );
+    if (!isGoalReady) return;
+    if (!onboardingState.firstPracticeCompletedAt) return;
+    if (
+      hasPostGoalSetupStarted(postGoalSetupState) &&
+      !isPostGoalSetupComplete(postGoalSetupState)
+    ) {
+      hasAutoResumedPostGoalSetupRef.current = true;
+      setIsPostGoalSetupOpen(true);
+    }
+  }, [
+    activePreviewProfileId,
+    isDebugMode,
+    onboardingState.firstPracticeCompletedAt,
+    planStore.commitment,
+    postGoalSetupState,
+  ]);
+
+  const getDay0RecommendationContext = useCallback(
+    (state: Day0OnboardingState): Day0RecommendationContext | undefined => {
+      if (state.status === 'skipped_all') {
+        return {
+          isExploreFirst: true,
+          timeOfDayPeriod: getLocalTimeOfDayPeriod(),
+        };
+      }
+      if (state.status === 'completed') {
+        const hasCalibration =
+          state.focusIds.length > 0 ||
+          (state.contextId !== null && state.contextId !== 'depends_on_day');
+        return {
+          contextId: state.contextId,
+          isExploreFirst: !hasCalibration,
+          timeOfDayPeriod: getLocalTimeOfDayPeriod(),
+        };
+      }
+      return undefined;
+    },
+    []
+  );
+
   // Confirmed user preferences driving future Today & Plan B suggestions (never overwrites accepted Today tasks)
   const initialPreferencesRef = useRef<PreferenceItem[] | null>(null);
   if (initialPreferencesRef.current === null) {
-    initialPreferencesRef.current =
-      activePreviewProfileId && isPreviewResetRequestedFromUrl()
-        ? resetPreviewPreferences(activePreviewProfileId)
-        : loadPreferences(activePreviewProfileId);
+    if (activePreviewProfileId && isPreviewResetRequestedFromUrl()) {
+      resetPreviewPreferences(activePreviewProfileId);
+      savePreferences([], activePreviewProfileId);
+      initialPreferencesRef.current = [];
+    } else if (
+      initialOnboardingRef.current.status === 'skipped_all' &&
+      activePreviewProfileId
+    ) {
+      initialPreferencesRef.current = loadPreferences(activePreviewProfileId);
+    } else {
+      initialPreferencesRef.current = loadPreferences(activePreviewProfileId);
+    }
   }
   const [confirmedPreferenceProfile, setConfirmedPreferenceProfile] = useState(() =>
     extractConfirmedPreferenceProfile(initialPreferencesRef.current!)
@@ -1804,25 +2371,63 @@ export default function App() {
   const confirmedPreferenceProfileRef = useRef(confirmedPreferenceProfile);
   confirmedPreferenceProfileRef.current = confirmedPreferenceProfile;
 
-  // 3 independent suggestion cards state — shaped by confirmed user preferences
+  // 3 independent suggestion cards state — shaped by confirmed user preferences + Day 0 context/time of day
   const [cardsState, setCardsState] = useState<SuggestionCardItemState[]>(() => {
     const todayKey = initialTodayDateKeyRef.current;
     const existingTasks = initialPlanStoreRef.current!.taskCompletions.filter(
       (t) => t.status === 'done'
     );
+    const initialOnboarding = initialOnboardingRef.current!;
+    const hasInitialCalibration =
+      initialOnboarding.focusIds.length > 0 ||
+      (initialOnboarding.contextId !== null && initialOnboarding.contextId !== 'depends_on_day');
+    const initialDay0Context: Day0RecommendationContext | undefined =
+      initialOnboarding.status === 'skipped_all'
+        ? { isExploreFirst: true, timeOfDayPeriod: getLocalTimeOfDayPeriod() }
+        : initialOnboarding.status === 'completed'
+        ? {
+            contextId: initialOnboarding.contextId,
+            isExploreFirst: !hasInitialCalibration,
+            timeOfDayPeriod: getLocalTimeOfDayPeriod(),
+          }
+        : undefined;
+    const initialCommitment = initialPlanStoreRef.current!.commitment;
+    const initialHasUserGoal = Boolean(
+      hasConfirmedPhaseCommitment(initialCommitment) &&
+        !(activePreviewProfileId && initialCommitment?.id?.startsWith('preview-commitment::'))
+    );
+    const initialGoalPlan = buildGoalRoutinePlanItem(initialCommitment, initialHasUserGoal);
+    const initialPool = initialGoalPlan
+      ? [initialGoalPlan, ...MOVEMENT_SUGGESTION_POOL]
+      : MOVEMENT_SUGGESTION_POOL;
+    const initialGoalContext = extractActiveGoalContext(initialCommitment, initialHasUserGoal);
+    const initialProfile = extractConfirmedPreferenceProfile(
+      initialPreferencesRef.current!
+    );
     const preferredPlans = buildPreferenceAwareTodayPlans(
-      extractConfirmedPreferenceProfile(initialPreferencesRef.current!),
-      MOVEMENT_SUGGESTION_POOL,
-      3
+      initialProfile,
+      initialPool,
+      3,
+      initialDay0Context,
+      initialGoalContext
     );
     const otherPreferredPlans = preferredPlans.filter(
       (p) => p.id !== LUNCH_BREAK_RESET_PLAN.id
     );
-    const baseCards: { id: string; plan: PlanItem }[] = [
-      { id: 'card-0', plan: LUNCH_BREAK_RESET_PLAN },
-      { id: 'card-1', plan: otherPreferredPlans[0] ?? YOGA_FLOW_PLAN },
-      { id: 'card-2', plan: otherPreferredPlans[1] ?? MOBILITY_PLAN },
-    ];
+    const baseCards: { id: string; plan: PlanItem }[] =
+      initialProfile.preferredActivities.length > 0 ||
+      Boolean(initialDay0Context) ||
+      Boolean(initialGoalContext)
+        ? [
+            { id: 'card-0', plan: preferredPlans[0] ?? LUNCH_BREAK_RESET_PLAN },
+            { id: 'card-1', plan: preferredPlans[1] ?? YOGA_FLOW_PLAN },
+            { id: 'card-2', plan: preferredPlans[2] ?? MOBILITY_PLAN },
+          ]
+        : [
+            { id: 'card-0', plan: LUNCH_BREAK_RESET_PLAN },
+            { id: 'card-1', plan: otherPreferredPlans[0] ?? YOGA_FLOW_PLAN },
+            { id: 'card-2', plan: otherPreferredPlans[1] ?? MOBILITY_PLAN },
+          ];
     return baseCards.map(({ id, plan }) => {
       const taskInstanceId = `today-task::${todayKey}::${id}`;
       // Match existing Today completion by stable logicalTaskId (or legacy `${todayKey}::${id}`)
@@ -1844,45 +2449,327 @@ export default function App() {
     });
   });
 
-  // Sync confirmed preferences into future suggestions ONLY (Today's accepted/completed tasks stay intact)
-  const handlePreferencesChange = useCallback((nextItems: PreferenceItem[]) => {
-    const nextProfile = extractConfirmedPreferenceProfile(nextItems);
-    confirmedPreferenceProfileRef.current = nextProfile;
-    setConfirmedPreferenceProfile(nextProfile);
+  // Sync confirmed preferences & active long-term goal into future suggestions ONLY (Today's accepted/completed tasks stay intact)
+  const applyPreferencesAndDay0ToToday = useCallback(
+    (
+      nextItems: PreferenceItem[],
+      onboardingOverride?: Day0OnboardingState,
+      commitmentOverride?: PhaseCommitmentRecord | null
+    ) => {
+      const nextProfile = extractConfirmedPreferenceProfile(nextItems);
+      confirmedPreferenceProfileRef.current = nextProfile;
+      setConfirmedPreferenceProfile(nextProfile);
 
-    const nextPreferredPlans = buildPreferenceAwareTodayPlans(
-      nextProfile,
-      MOVEMENT_SUGGESTION_POOL,
-      3
-    );
-    setCardsState((prev) => {
-      const lockedIds = new Set(
-        prev
-          .filter((card) => card.planState !== 'suggested')
-          .map((card) => card.plan.id)
+      const effectiveCommitment =
+        commitmentOverride !== undefined ? commitmentOverride : planStoreRef.current.commitment;
+      const isUserGoal = Boolean(
+        hasConfirmedPhaseCommitment(effectiveCommitment) &&
+          !(activePreviewProfileId && effectiveCommitment?.id?.startsWith('preview-commitment::'))
       );
-      const available = nextPreferredPlans.filter((p) => !lockedIds.has(p.id));
-      let cursor = 0;
-      return prev.map((card, idx) => {
-        // Strictly preserve accepted and completed Today tasks
-        if (card.planState !== 'suggested') return card;
-        const replacement = available[cursor] ?? nextPreferredPlans[idx] ?? card.plan;
-        cursor += 1;
+      const goalPlan = buildGoalRoutinePlanItem(effectiveCommitment, isUserGoal);
+      const effectivePool = goalPlan
+        ? [goalPlan, ...MOVEMENT_SUGGESTION_POOL]
+        : MOVEMENT_SUGGESTION_POOL;
+      const goalContext = extractActiveGoalContext(effectiveCommitment, isUserGoal);
+
+      const day0Ctx = getDay0RecommendationContext(
+        onboardingOverride ?? onboardingStateRef.current
+      );
+      const activeConstraints = todayFilterConstraintsRef.current;
+      const nextPreferredPlans = hasActiveConstraints(activeConstraints)
+        ? filterAndRankPlansWithConstraints(
+            effectivePool,
+            activeConstraints,
+            nextProfile,
+            day0Ctx,
+            3,
+            goalContext
+          )
+        : buildPreferenceAwareTodayPlans(
+            nextProfile,
+            effectivePool,
+            3,
+            day0Ctx,
+            goalContext
+          );
+      setCardsState((prev) => {
+        const lockedIds = new Set(
+          prev
+            .filter((card) => card.planState !== 'suggested')
+            .map((card) => card.plan.id)
+        );
+        const available = nextPreferredPlans.filter((p) => !lockedIds.has(p.id));
+        let cursor = 0;
+        return prev.map((card, idx) => {
+          // Strictly preserve accepted and completed Today tasks
+          if (card.planState !== 'suggested') return card;
+          const replacement = available[cursor] ?? nextPreferredPlans[idx] ?? card.plan;
+          cursor += 1;
+          return {
+            ...card,
+            plan: replacement,
+          };
+        });
+      });
+    },
+    [activePreviewProfileId, getDay0RecommendationContext]
+  );
+
+  const handlePreferencesChange = useCallback(
+    (nextItems: PreferenceItem[]) => {
+      applyPreferencesAndDay0ToToday(nextItems);
+    },
+    [applyPreferencesAndDay0ToToday]
+  );
+
+  const updateOnboardingState = useCallback(
+    (updater: (prev: Day0OnboardingState) => Day0OnboardingState): Day0OnboardingState => {
+      const next = updater(onboardingStateRef.current);
+      onboardingStateRef.current = next;
+      setOnboardingState(next);
+      if (!isDebugModeRef.current) {
+        saveOnboardingState(next, activePreviewProfileId);
+      }
+      return next;
+    },
+    [activePreviewProfileId]
+  );
+
+  const handleOnboardingGetStarted = useCallback(() => {
+    updateOnboardingState((prev) => ({
+      ...prev,
+      status: 'in_progress',
+      currentStep: 'focus',
+      updatedAt: new Date().toISOString(),
+    }));
+  }, [updateOnboardingState]);
+
+  const handleOnboardingExploreFirst = useCallback(() => {
+    const nowIso = new Date().toISOString();
+    const nextState = updateOnboardingState((prev) => ({
+      ...prev,
+      status: 'skipped_all',
+      completedAt: nowIso,
+      updatedAt: nowIso,
+    }));
+    if (!isDebugModeRef.current) {
+      savePreferences([], activePreviewProfileId);
+    }
+    applyPreferencesAndDay0ToToday([], nextState);
+    setActiveTab('Today');
+    setSelectedNavTab('Today');
+  }, [activePreviewProfileId, applyPreferencesAndDay0ToToday, updateOnboardingState]);
+
+  const handleOnboardingToggleFocus = useCallback(
+    (focusId: FocusOptionId) => {
+      updateOnboardingState((prev) => {
+        const exists = prev.focusIds.includes(focusId);
+        const focusIds = exists
+          ? prev.focusIds.filter((id) => id !== focusId)
+          : [...prev.focusIds, focusId];
         return {
-          ...card,
-          plan: replacement,
+          ...prev,
+          focusIds,
+          updatedAt: new Date().toISOString(),
         };
       });
-    });
-  }, []);
+    },
+    [updateOnboardingState]
+  );
+
+  const handleOnboardingContinueFromFocus = useCallback(() => {
+    if (onboardingStateRef.current.focusIds.length === 0) return;
+    updateOnboardingState((prev) => ({
+      ...prev,
+      currentStep: 'context',
+      updatedAt: new Date().toISOString(),
+    }));
+  }, [updateOnboardingState]);
+
+  const handleOnboardingSelectContext = useCallback(
+    (contextId: ContextOptionId) => {
+      updateOnboardingState((prev) => ({
+        ...prev,
+        contextId,
+        currentStep: 'anchor',
+        updatedAt: new Date().toISOString(),
+      }));
+    },
+    [updateOnboardingState]
+  );
+
+  const handleOnboardingToggleAnchor = useCallback(
+    (anchorId: RoutineAnchorOptionId): { reachedLimit: boolean } => {
+      let reachedLimit = false;
+      updateOnboardingState((prev) => {
+        const res = toggleRoutineAnchorSelection(prev.anchorIds, anchorId);
+        reachedLimit = res.reachedLimit;
+        if (res.reachedLimit) return prev;
+        return {
+          ...prev,
+          anchorIds: res.next,
+          updatedAt: new Date().toISOString(),
+        };
+      });
+      return { reachedLimit };
+    },
+    [updateOnboardingState]
+  );
+
+  const finalizeOnboardingToToday = useCallback(
+    (nextState: Day0OnboardingState) => {
+      const syncedPrefs = isDebugModeRef.current
+        ? loadPreferences(activePreviewProfileId)
+        : syncOnboardingAnswersToPreferences(nextState, activePreviewProfileId);
+      applyPreferencesAndDay0ToToday(syncedPrefs, nextState);
+      setActiveTab('Today');
+      setSelectedNavTab('Today');
+    },
+    [activePreviewProfileId, applyPreferencesAndDay0ToToday]
+  );
+
+  const handleOnboardingSkipStep = useCallback(
+    (step: Exclude<OnboardingStepId, 'welcome'>) => {
+      const nowIso = new Date().toISOString();
+      if (step === 'focus') {
+        updateOnboardingState((prev) => ({
+          ...prev,
+          focusIds: [],
+          currentStep: 'context',
+          updatedAt: nowIso,
+        }));
+        return;
+      }
+      if (step === 'context') {
+        updateOnboardingState((prev) => ({
+          ...prev,
+          contextId: null,
+          currentStep: 'anchor',
+          updatedAt: nowIso,
+        }));
+        return;
+      }
+      // Step 4 ('anchor') Skip completes onboarding while keeping Screen 2 & 3 answers intact
+      const nextState = updateOnboardingState((prev) => ({
+        ...prev,
+        anchorIds: [],
+        status: 'completed',
+        completedAt: nowIso,
+        updatedAt: nowIso,
+      }));
+      finalizeOnboardingToToday(nextState);
+    },
+    [finalizeOnboardingToToday, updateOnboardingState]
+  );
+
+  const handleOnboardingBackStep = useCallback(
+    (fromStep: Exclude<OnboardingStepId, 'welcome'>) => {
+      const targetStep: OnboardingStepId =
+        fromStep === 'focus'
+          ? 'welcome'
+          : fromStep === 'context'
+          ? 'focus'
+          : 'context';
+      updateOnboardingState((prev) => ({
+        ...prev,
+        currentStep: targetStep,
+        updatedAt: new Date().toISOString(),
+      }));
+    },
+    [updateOnboardingState]
+  );
+
+  const handleOnboardingComplete = useCallback(() => {
+    const nowIso = new Date().toISOString();
+    const nextState = updateOnboardingState((prev) => ({
+      ...prev,
+      status: 'completed',
+      completedAt: nowIso,
+      updatedAt: nowIso,
+    }));
+    finalizeOnboardingToToday(nextState);
+  }, [finalizeOnboardingToToday, updateOnboardingState]);
+
+  const isOnboardingOverlayVisible =
+    !isDebugMode &&
+    !hasExplicitDeepLinkTab &&
+    onboardingState.status === 'in_progress';
 
   const [activeVirtualIndex, setActiveVirtualIndex] = useState<number>(0);
-  const activeCardIndex = ((activeVirtualIndex % 3) + 3) % 3;
+  const cardsCount = Math.max(1, cardsState.length);
+  const activeCardIndex =
+    cardsCount === 3
+      ? ((activeVirtualIndex % 3) + 3) % 3
+      : Math.max(0, Math.min(cardsCount - 1, activeVirtualIndex));
   const activeCardIndexRef = useRef<number>(activeCardIndex);
   activeCardIndexRef.current = activeCardIndex;
   const cardsStateRef = useRef<SuggestionCardItemState[]>(cardsState);
   cardsStateRef.current = cardsState;
   const chatTargetCardIdxRef = useRef<number>(activeCardIndex);
+
+  // Live Today recommendation constraints shared by quick options & natural language in Nova chat
+  const [todayFilterConstraints, setTodayFilterConstraints] = useState<TodayFilterConstraints>(
+    EMPTY_TODAY_FILTER_CONSTRAINTS
+  );
+  const todayFilterConstraintsRef = useRef<TodayFilterConstraints>(todayFilterConstraints);
+  todayFilterConstraintsRef.current = todayFilterConstraints;
+  const awaitingDiscomfortAreaRef = useRef<boolean>(false);
+
+  // Distinguish genuine user-confirmed focus from the static Plan-review preview fixture
+  const hasUserSetGoal = useMemo(() => {
+    if (!hasConfirmedPhaseCommitment(planStore.commitment)) return false;
+    if (
+      activePreviewProfileId &&
+      planStore.commitment?.id?.startsWith('preview-commitment::')
+    ) {
+      return false;
+    }
+    return true;
+  }, [planStore.commitment, activePreviewProfileId]);
+  const hasUserSetGoalRef = useRef<boolean>(hasUserSetGoal);
+  hasUserSetGoalRef.current = hasUserSetGoal;
+
+  // Refresh Today's suggested cards (respecting active constraints first, then 60% goal / 40% current need)
+  // whenever the user creates or updates their confirmed long-term goal.
+  const syncedGoalSignatureRef = useRef<string | null>(null);
+  useEffect(() => {
+    const c = planStore.commitment;
+    const sig = hasUserSetGoal && c ? `${c.id}:${c.version}:${c.updatedAt}` : 'none';
+    if (syncedGoalSignatureRef.current === null) {
+      syncedGoalSignatureRef.current = sig;
+      return;
+    }
+    if (syncedGoalSignatureRef.current === sig) return;
+    syncedGoalSignatureRef.current = sig;
+    if (!hasUserSetGoal || !c) return;
+    applyPreferencesAndDay0ToToday(
+      loadPreferences(activePreviewProfileId),
+      onboardingStateRef.current,
+      c
+    );
+  }, [
+    activePreviewProfileId,
+    applyPreferencesAndDay0ToToday,
+    hasUserSetGoal,
+    planStore.commitment,
+  ]);
+
+  const handleDismissTodayNovaPrompt = useCallback(() => {
+    if (onboardingStateRef.current.todayNovaPromptHandled) return;
+    updateOnboardingState((prev) => ({
+      ...prev,
+      todayNovaPromptHandled: true,
+      updatedAt: new Date().toISOString(),
+    }));
+  }, [updateOnboardingState]);
+
+  const handleDismissRoutineInvite = useCallback(() => {
+    updateOnboardingState((prev) => ({
+      ...prev,
+      routineInviteStatus: 'dismissed',
+      updatedAt: new Date().toISOString(),
+    }));
+  }, [updateOnboardingState]);
 
   const initialTodayRestEvent = initialPlanStoreRef.current!.lifecycleEvents.find(
     (e) => e.type === 'rest' && e.source === 'today' && e.dateKey === initialTodayDateKeyRef.current
@@ -1891,7 +2778,7 @@ export default function App() {
     initialTodayRestEvent?.legacyRestRecordId ?? initialTodayRestEvent?.id ?? null
   );
 
-  const currentCard = cardsState[activeCardIndex];
+  const currentCard = cardsState[activeCardIndex] ?? cardsState[0];
   const currentPlan = currentCard.plan;
   const planState = currentCard.planState;
   const showPlanBHint = currentCard.showPlanBHint;
@@ -1951,6 +2838,10 @@ export default function App() {
       )
     );
 
+    const activeFormalCommitmentId = hasUserSetGoalRef.current
+      ? planStoreRef.current.commitment?.id ?? null
+      : null;
+
     updatePlanStore((prev) => {
       const { store } = completeTaskCard(prev, {
         logicalTaskId: stableLogicalTaskId,
@@ -1976,10 +2867,25 @@ export default function App() {
         // Explicit habit linkage only; never guess habitId from title keywords
         linkedHabitIds: [],
         note: 'Completed on Today',
+        commitmentId: activeFormalCommitmentId,
       });
       return store;
     });
-  }, [setPlanState, updatePlanStore]);
+
+    const nowIso = now.toISOString();
+    if (!onboardingStateRef.current.firstPracticeCompletedAt) {
+      updateOnboardingState((prev) => ({
+        ...prev,
+        firstPracticeCompletedAt: prev.firstPracticeCompletedAt ?? nowIso,
+        routineInviteStatus:
+          !hasUserSetGoalRef.current && prev.routineInviteStatus === 'pending'
+            ? 'shown'
+            : prev.routineInviteStatus,
+        updatedAt: nowIso,
+      }));
+      maybeOpenPostGoalSetupFlow();
+    }
+  }, [maybeOpenPostGoalSetupFlow, setPlanState, updateOnboardingState, updatePlanStore]);
 
   // Full-screen Guided Practice Runner state & non-blocking Today notice ("Practice saved")
   const [activeRunnerCardIdx, setActiveRunnerCardIdx] = useState<number | null>(null);
@@ -2054,8 +2960,17 @@ export default function App() {
       const executionSummary = detailParts.join(' · ') || 'Guided session';
       const practiceSessionRecordId = `es::practice::${record.sessionId}`;
 
+      const isStandaloneFirstPractice =
+        !hasUserSetGoalRef.current && !onboardingStateRef.current.firstPracticeCompletedAt;
+      const activeFormalCommitmentId =
+        hasUserSetGoalRef.current && !isStandaloneFirstPractice
+          ? planStoreRef.current.commitment?.id ?? null
+          : null;
+
       // 2. Persist into unified PlanFoundationStore
       // - All targets reached on first run: mark card Completed (Tasks completed +1, deduplicated by logicalTaskId)
+      // - Standalone pre-goal first practice is tagged isFirstPracticeStandalone so formal cycle stats remain independent
+      // - Formal post-goal completions are stamped with activeFormalCommitmentId to keep cycles isolated
       // - All targets reached on Restart: keep Tasks completed unchanged, record separate actual practice session
       // - Ended early or skipped step: keep card uncompleted, record separate actual practice session if any work logged
       const storeSaved = updatePlanStore((prev) => {
@@ -2087,6 +3002,8 @@ export default function App() {
               ],
               linkedHabitIds: [],
               note: `Completed via Today · ${executionSummary}`,
+              isFirstPracticeStandalone: isStandaloneFirstPractice,
+              commitmentId: activeFormalCommitmentId,
             });
             return store;
           }
@@ -2151,9 +3068,55 @@ export default function App() {
         );
       }
 
+      // 3. Track Day 0 valid first practice (full completion OR >= 60s cumulative guided practice)
+      //    and trigger one-time "Make this a routine?" invitation when no goal is confirmed yet.
+      const addedGuidedSeconds = Math.max(0, Math.round(record.totalGuidedSeconds));
+      const prevOnboarding = onboardingStateRef.current;
+      const nextAccumulatedSeconds =
+        prevOnboarding.firstPracticeAccumulatedSeconds + addedGuidedSeconds;
+      const qualifiesAsFirstPractice =
+        record.allTargetsReached || nextAccumulatedSeconds >= 60;
+
+      if (addedGuidedSeconds > 0 || qualifiesAsFirstPractice) {
+        const nowIso = record.endedAt || new Date().toISOString();
+        updateOnboardingState((prev) => {
+          const updatedAccumulated = prev.firstPracticeAccumulatedSeconds + addedGuidedSeconds;
+          const reachedFirstPractice =
+            Boolean(prev.firstPracticeCompletedAt) ||
+            record.allTargetsReached ||
+            updatedAccumulated >= 60;
+          const nextRoutineInviteStatus =
+            reachedFirstPractice && !hasUserSetGoalRef.current && prev.routineInviteStatus === 'pending'
+              ? 'shown'
+              : prev.routineInviteStatus;
+          return {
+            ...prev,
+            firstPracticeAccumulatedSeconds: updatedAccumulated,
+            firstPracticeCompletedAt:
+              prev.firstPracticeCompletedAt ?? (reachedFirstPractice ? nowIso : null),
+            routineInviteStatus: nextRoutineInviteStatus,
+            updatedAt: nowIso,
+          };
+        });
+      }
+
+      // 4. Best-effort Apple Health write for eligible breathing/movement sessions when connected
+      //    (Genki's local session record above is always saved independently).
+      void syncEligibleSessionToAppleHealth(
+        {
+          sessionId: record.sessionId,
+          title: card.plan.title,
+          activityCategory: category,
+          startedAt: record.startedAt,
+          endedAt: record.endedAt,
+          durationSeconds: record.totalGuidedSeconds,
+        },
+        activePreviewProfileId
+      );
+
       return true;
     },
-    [activePreviewProfileId, updatePlanStore]
+    [activePreviewProfileId, updateOnboardingState, updatePlanStore]
   );
 
   const handleCloseRunner = useCallback(
@@ -2162,8 +3125,11 @@ export default function App() {
       if (result.saved && !result.allTargetsReached && result.hadPractice) {
         showTodayNotice('Practice saved');
       }
+      // If the user already set their first goal and just completed their first valid practice,
+      // enter the 3-step setup flow (Daily Reminder -> Widget Guide -> Apple Health).
+      maybeOpenPostGoalSetupFlow();
     },
-    [showTodayNotice]
+    [maybeOpenPostGoalSetupFlow, showTodayNotice]
   );
 
   const undoCardCompleted = useCallback((targetIdx: number) => {
@@ -2476,6 +3442,7 @@ export default function App() {
   // Discover tab saved bookmarks state (versioned localStorage, starts empty when unset)
   const [savedItemIds, setSavedItemIds] = useState<string[]>(() => loadSavedDiscoverIds());
   const [isSavedSheetOpen, setIsSavedSheetOpen] = useState<boolean>(false);
+  const [isDiscoverWebViewOpen, setIsDiscoverWebViewOpen] = useState<boolean>(false);
   const [isPlanOverlayOpen, setIsPlanOverlayOpen] = useState<boolean>(false);
 
   const handleToggleSave = useCallback((id: string) => {
@@ -2553,6 +3520,8 @@ export default function App() {
   const [sheetInput, setSheetInput] = useState('');
   const [inputPlaceholder, setInputPlaceholder] = useState('Type your response…');
   const [activePlanChat, setActivePlanChat] = useState<PlanNovaChatRequest | null>(null);
+  const activePlanChatRef = useRef<PlanNovaChatRequest | null>(activePlanChat);
+  activePlanChatRef.current = activePlanChat;
   const [planChatTextEvent, setPlanChatTextEvent] = useState<PlanNovaChatTextEvent | null>(null);
   const lastPlanUserMessageRef = useRef<string>('');
   interface PendingChatAttachment {
@@ -2641,6 +3610,7 @@ export default function App() {
     activeVirtualIndex: number;
     cardsState: SuggestionCardItemState[];
     planStore: PlanFoundationStore;
+    onboardingState: Day0OnboardingState;
     savedItemIds: string[];
     isRestDay: boolean;
     todayRestRecordId: string | null;
@@ -2661,6 +3631,7 @@ export default function App() {
       activeVirtualIndex,
       cardsState: cardsStateRef.current.map((c) => ({ ...c })),
       planStore: planStoreRef.current,
+      onboardingState: onboardingStateRef.current,
       savedItemIds: [...savedItemIds],
       isRestDay,
       todayRestRecordId: todayRestRecordIdRef.current,
@@ -2711,6 +3682,8 @@ export default function App() {
       restoreLocalStorageSnapshot(snap.storage);
       planStoreRef.current = snap.planStore;
       setPlanStore(snap.planStore);
+      onboardingStateRef.current = snap.onboardingState;
+      setOnboardingState(snap.onboardingState);
       setCardsState(snap.cardsState);
       setActiveVirtualIndex(snap.activeVirtualIndex);
       setSavedItemIds(snap.savedItemIds);
@@ -2910,6 +3883,9 @@ export default function App() {
           'plan-cycle-paused': 'paused',
           'plan-cycle-ended': 'ended',
           'plan-cycle-below-band': 'below_band',
+          'plan-cycle-day7-neck': 'day7_neck',
+          'plan-cycle-expired-review': 'expired_review',
+          'plan-cycle-target-reached': 'target_reached',
         };
         const cyclePreset = cyclePresetMap[scenarioId];
         const lastWeekAnswered = scenarioId === 'plan-last-week-answered';
@@ -2922,7 +3898,7 @@ export default function App() {
         setSelectedNavTab('Plan');
 
         if (scenarioId === 'plan-rhythm-detail' || scenarioId.startsWith('plan-cycle-')) {
-          setDebugPlanDirective({ nonce, module: 'goal', scrollToGoalRhythm: true });
+          setDebugPlanDirective({ nonce, module: null });
           return;
         }
 
@@ -2993,7 +3969,7 @@ export default function App() {
 
         switch (scenarioId) {
           case 'discover-feed':
-            setSavedItemIds(['why-5-minutes-counts']);
+            setSavedItemIds(['box-breathing']);
             setIsSavedSheetOpen(false);
             setDebugDiscoverOverride({ nonce, feedStatus: 'ready', openDetailItemId: null });
             return;
@@ -3004,20 +3980,20 @@ export default function App() {
             return;
           case 'discover-saved-items':
             setSavedItemIds([
-              'why-5-minutes-counts',
-              'low-energy-desk-stretch',
-              'easy-walk-cadence',
+              'box-breathing',
+              'chair-yoga',
+              'after-lunch-walk',
             ]);
             setDebugDiscoverOverride({ nonce, feedStatus: 'ready', openDetailItemId: null });
             setIsSavedSheetOpen(true);
             return;
           case 'discover-detail':
-            setSavedItemIds(['why-5-minutes-counts']);
+            setSavedItemIds(['box-breathing']);
             setIsSavedSheetOpen(false);
             setDebugDiscoverOverride({
               nonce,
               feedStatus: 'ready',
-              openDetailItemId: 'why-5-minutes-counts',
+              openDetailItemId: 'box-breathing',
             });
             return;
           case 'discover-loading':
@@ -3496,13 +4472,20 @@ export default function App() {
   }, []);
 
   const closeChatWithTransition = useCallback(() => {
+    const closingChat = activePlanChatRef.current;
     setIsChatOpen(false);
     setActivePlanChat(null);
     setPlanChatTextEvent(null);
     lastPlanUserMessageRef.current = '';
     setIsTyping(false);
     if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
-  }, []);
+
+    // If the user just confirmed their first goal and already completed their first valid practice,
+    // proceed directly into the 3-step setup flow (Daily Reminder -> Widget Guide -> Apple Health).
+    if (closingChat?.kind === 'first_goal_setup') {
+      maybeOpenPostGoalSetupFlow();
+    }
+  }, [maybeOpenPostGoalSetupFlow]);
 
   // Monitor user scrolling: if user scrolls up, do not force scroll down on new messages
   const handleChatScroll = useCallback(() => {
@@ -3558,7 +4541,8 @@ export default function App() {
       pickPreferenceAwareAlternative(
         confirmedPreferenceProfileRef.current,
         MOVEMENT_SUGGESTION_POOL,
-        [targetPlan.id]
+        [targetPlan.id],
+        getDay0RecommendationContext(onboardingStateRef.current)
       ) ?? (targetPlan.id === 'walk' ? STRETCH_PLAN : BREATH_RESET_PLAN);
     const alternativeText = `${alternative.bubblePrompt.replace(/\?$/, '')} instead?`;
 
@@ -3618,7 +4602,8 @@ export default function App() {
         pickPreferenceAwareAlternative(
           confirmedPreferenceProfileRef.current,
           MOVEMENT_SUGGESTION_POOL,
-          [targetPlan.id]
+          [targetPlan.id],
+          getDay0RecommendationContext(onboardingStateRef.current)
         ) ?? (targetPlan.id === 'walk' ? STRETCH_PLAN : TOMORROW_WALK_PLAN);
       const alternativeText = `${alternative.bubblePrompt.replace(/\?$/, '')} instead?`;
 
@@ -3869,7 +4854,8 @@ export default function App() {
         const nextPreferredAlt = pickPreferenceAwareAlternative(
           confirmedPreferenceProfileRef.current,
           MOVEMENT_SUGGESTION_POOL,
-          Array.from(alreadySuggestedIds)
+          Array.from(alreadySuggestedIds),
+          getDay0RecommendationContext(onboardingStateRef.current)
         );
 
         const nextAiMsg: ChatMessage = nextPreferredAlt && alreadySuggestedIds.size < 4
@@ -3976,8 +4962,202 @@ export default function App() {
         )
       );
       closeChatWithTransition();
+    } else if (option.action === 'see_updated_activities') {
+      closeChatWithTransition();
+    } else if (option.action === 'nova_filter_3min') {
+      awaitingDiscomfortAreaRef.current = false;
+      const next = mergeConstraints(todayFilterConstraintsRef.current, { maxMinutes: 3 });
+      applyTodayNovaConstraints(next, option.label, messageId);
+    } else if (option.action === 'nova_filter_seated') {
+      awaitingDiscomfortAreaRef.current = false;
+      const next = mergeConstraints(todayFilterConstraintsRef.current, { seatedOnly: true });
+      applyTodayNovaConstraints(next, option.label, messageId);
+    } else if (option.action === 'nova_filter_uncomfortable') {
+      awaitingDiscomfortAreaRef.current = true;
+      setInputPlaceholder('Tell Nova which area feels uncomfortable…');
+      const now = Date.now();
+      setChatMessages((prev) => [
+        ...prev.map((m) =>
+          m.id === messageId
+            ? { ...m, disabled: true, selectedOptionLabel: option.label }
+            : { ...m, disabled: true }
+        ),
+        {
+          id: `usr-${now}`,
+          sender: 'user',
+          text: option.label,
+        },
+        {
+          id: `ai-${now + 1}`,
+          sender: 'ai',
+          text: 'Which area feels uncomfortable right now? Pick one below or type it in, and I’ll leave out anything that stresses it.',
+          options: DISCOMFORT_AREA_CHIPS.map((chip) => ({
+            label: chip.label,
+            action: 'nova_avoid_area' as const,
+            avoidAreas: chip.areas,
+          })),
+        },
+      ]);
+    } else if (option.action === 'nova_avoid_area' && option.avoidAreas?.length) {
+      awaitingDiscomfortAreaRef.current = false;
+      setInputPlaceholder('Type your response…');
+      const next = mergeConstraints(todayFilterConstraintsRef.current, {
+        avoidAreas: option.avoidAreas,
+      });
+      applyTodayNovaConstraints(next, option.label, messageId);
+    } else if (option.action === 'nova_reset_filters') {
+      awaitingDiscomfortAreaRef.current = false;
+      setInputPlaceholder('Type your response…');
+      applyTodayNovaConstraints(EMPTY_TODAY_FILTER_CONSTRAINTS, option.label, messageId, true);
     }
   };
+
+  // Apply live Today constraints (from quick options OR natural language), re-rank Today cards, and confirm in chat
+  const applyTodayNovaConstraints = useCallback(
+    (
+      nextConstraints: TodayFilterConstraints,
+      userMessageText: string,
+      sourceMessageId?: string,
+      isReset = false
+    ) => {
+      todayFilterConstraintsRef.current = nextConstraints;
+      setTodayFilterConstraints(nextConstraints);
+
+      const day0Ctx = getDay0RecommendationContext(onboardingStateRef.current);
+      const currentCommitment = planStoreRef.current.commitment;
+      const goalPlan = buildGoalRoutinePlanItem(currentCommitment, hasUserSetGoalRef.current);
+      const effectivePool = goalPlan
+        ? [goalPlan, ...MOVEMENT_SUGGESTION_POOL]
+        : MOVEMENT_SUGGESTION_POOL;
+      const goalContext = extractActiveGoalContext(currentCommitment, hasUserSetGoalRef.current);
+      const matchedPlans = filterAndRankPlansWithConstraints(
+        effectivePool,
+        nextConstraints,
+        confirmedPreferenceProfileRef.current,
+        day0Ctx,
+        3,
+        goalContext
+      );
+
+      if (matchedPlans.length > 0) {
+        const todayKey = toLocalDateKey(new Date());
+        setCardsState((prev) => {
+          const prevByPlanId = new Map(prev.map((c) => [c.plan.id, c]));
+          return matchedPlans.map((plan, idx) => {
+            const existing = prevByPlanId.get(plan.id);
+            if (existing) return existing;
+            return {
+              id: `card-${idx}-${plan.id}`,
+              taskInstanceId: `today-task::${todayKey}::${plan.id}`,
+              completedRecordId: null,
+              originalPlanId: plan.id,
+              replacedFromPlanIds: [],
+              plan,
+              planState: 'suggested' as const,
+              showPlanBHint: true,
+              isSkipped: false,
+            };
+          });
+        });
+        setActiveVirtualIndex(0);
+      }
+
+      const replyText = isReset
+        ? 'I’ve cleared those limits and refreshed your Today list.'
+        : buildNovaConstraintConfirmation(nextConstraints, matchedPlans.length);
+
+      const nextOptions: ChatActionOption[] = isReset
+        ? [
+            { label: 'See updated activities', action: 'see_updated_activities', primary: true },
+            ...getInitialTodayNovaOptions(),
+          ]
+        : matchedPlans.length === 0
+        ? [{ label: 'Reset filters', action: 'nova_reset_filters', primary: true }]
+        : getPostFilterNovaOptions(nextConstraints, matchedPlans.length).map((opt) => ({
+            ...opt,
+            primary: opt.action === 'see_updated_activities',
+          }));
+
+      const now = Date.now();
+      setChatMessages((prev) => [
+        ...prev.map((m) =>
+          sourceMessageId && m.id === sourceMessageId
+            ? { ...m, disabled: true, selectedOptionLabel: userMessageText }
+            : { ...m, disabled: true }
+        ),
+        {
+          id: `usr-${now}`,
+          sender: 'user',
+          text: userMessageText,
+        },
+        {
+          id: `ai-${now + 1}`,
+          sender: 'ai',
+          text: replyText,
+          options: nextOptions,
+        },
+      ]);
+    },
+    [getDay0RecommendationContext]
+  );
+
+  // Open Nova's "Set a focus" first long-term goal conversation from the post-first-practice routine invitation
+  const handleAcceptRoutineInviteSetFocus = useCallback(() => {
+    const nowIso = new Date().toISOString();
+    const todayDateKey = toLocalDateKey(new Date());
+    updateOnboardingState((prev) => ({
+      ...prev,
+      todayNovaPromptHandled: true,
+      routineInviteStatus: 'accepted',
+      updatedAt: nowIso,
+    }));
+    openPlanNovaChat({
+      id: `today-set-focus-${Date.now()}`,
+      kind: 'first_goal_setup',
+      actionTitle: 'Set a focus',
+      sourceModule: 'goal',
+      sourceLabel: 'Plan',
+      introMessage: '',
+      inputPlaceholder: 'Tell Nova what to adjust…',
+      handlesThreadLocally: true,
+      mode: 'create',
+      isPreviewMode: Boolean(activePreviewProfileId),
+      initialDraft: createDefaultFirstGoalDraft(todayDateKey),
+      onConfirmPlan: (draft: GoalDraftValues) => {
+        const confirmDateKey = toLocalDateKey(new Date());
+        const ok = updatePlanStore((prev) => {
+          const res = adjustGoalCommitment(prev, {
+            mode: 'new_direction',
+            summary: draft.focus,
+            originalIntent: draft.focus,
+            strategySummary: `${draft.whatYouDo} · ${draft.whenCue}`,
+            habitLabel: draft.whatYouDo,
+            regularAction: draft.whatYouDo,
+            frequencyDescription: draft.whenCue,
+            whenCue: draft.whenCue,
+            whatYouDo: draft.whatYouDo,
+            movements: draft.movements,
+            durationMinutes: draft.durationMinutes,
+            seatedOnly: draft.seatedOnly,
+            cycleLengthDays: draft.cycleLengthDays,
+            cycleStartDateKey: confirmDateKey,
+            targetSessions: draft.adoptTargetSessions ? draft.targetSessions : null,
+            observationWindow: `${draft.cycleLengthDays} days`,
+            activeHabit: null,
+            dateKey: confirmDateKey,
+          });
+          return res.store;
+        });
+        if (!ok) {
+          return { ok: false, error: 'Couldn’t save your plan right now. Please try again.' };
+        }
+        return {
+          ok: true,
+          confirmedSummary: `Started plan: ${draft.focus}`,
+        };
+      },
+    });
+  }, [activePreviewProfileId, openPlanNovaChat, updateOnboardingState, updatePlanStore]);
 
   // Handle typing input and reset typing state timer
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -4014,6 +5194,14 @@ export default function App() {
   }, [chatAttachments.length, isChatOpen]);
 
   const openGeneralNovaChat = useCallback(() => {
+    // Opening Nova chat from either the prompt bubble or the bottom-right button marks the first-visit prompt handled
+    if (!onboardingStateRef.current.todayNovaPromptHandled) {
+      updateOnboardingState((prev) => ({
+        ...prev,
+        todayNovaPromptHandled: true,
+        updatedAt: new Date().toISOString(),
+      }));
+    }
     openChatWithTransition(() => {
       adjustSessionRef.current = null;
       setInputPlaceholder('Type your response…');
@@ -4026,20 +5214,23 @@ export default function App() {
         }
         return [
           {
-            id: 'msg-open-input',
+            id: 'msg-today-first-greeting',
             sender: 'ai',
-            text: "Hi! How's your day shaping up? Tell me whatever is on your mind."
-          }
+            text: getTimeOfDayNovaGreeting(),
+            options: getInitialTodayNovaOptions(),
+          },
         ];
       });
     });
-  }, [openChatWithTransition]);
+  }, [openChatWithTransition, updateOnboardingState]);
 
   const isSharedBottomNavHidden =
+    isOnboardingOverlayVisible ||
     isChatOpen ||
     isDetailOpen ||
     activeMovementDetail !== null ||
     isSavedSheetOpen ||
+    isDiscoverWebViewOpen ||
     (activeTab === 'Plan' && isPlanOverlayOpen);
 
   const handleAttachmentButtonClick = (source: 'home' | 'drawer') => {
@@ -4130,46 +5321,100 @@ export default function App() {
       return;
     }
 
+    // Parse natural language constraints into the exact same live Today filter state as quick options
+    const parsed = parseNaturalLanguageConstraints(text, awaitingDiscomfortAreaRef.current);
+    if (parsed.resetAll) {
+      awaitingDiscomfortAreaRef.current = false;
+      setInputPlaceholder('Type your response…');
+      applyTodayNovaConstraints(EMPTY_TODAY_FILTER_CONSTRAINTS, text, undefined, true);
+      return;
+    }
+
+    if (parsed.asksAboutDiscomfort) {
+      awaitingDiscomfortAreaRef.current = true;
+      setInputPlaceholder('Tell Nova which area feels uncomfortable…');
+      const now = Date.now();
+      setChatMessages((prev) => [
+        ...prev.map((m) => ({ ...m, disabled: true })),
+        {
+          id: `usr-${now}`,
+          sender: 'user',
+          text,
+        },
+        {
+          id: `ai-${now + 1}`,
+          sender: 'ai',
+          text: 'Which area feels uncomfortable right now? Pick one below or type it in, and I’ll leave out anything that stresses it.',
+          options: DISCOMFORT_AREA_CHIPS.map((chip) => ({
+            label: chip.label,
+            action: 'nova_avoid_area' as const,
+            avoidAreas: chip.areas,
+          })),
+        },
+      ]);
+      return;
+    }
+
+    if (parsed.matchedAny) {
+      awaitingDiscomfortAreaRef.current = false;
+      setInputPlaceholder('Type your response…');
+      const next = mergeConstraints(todayFilterConstraintsRef.current, parsed.patch);
+      applyTodayNovaConstraints(next, text);
+      return;
+    }
+
+    if (awaitingDiscomfortAreaRef.current) {
+      const now = Date.now();
+      setChatMessages((prev) => [
+        ...prev.map((m) => ({ ...m, disabled: true })),
+        {
+          id: `usr-${now}`,
+          sender: 'user',
+          text,
+        },
+        {
+          id: `ai-${now + 1}`,
+          sender: 'ai',
+          text: 'Got it. Which specific area should we avoid—like your neck, shoulders, back, knees, or wrists?',
+          options: DISCOMFORT_AREA_CHIPS.map((chip) => ({
+            label: chip.label,
+            action: 'nova_avoid_area' as const,
+            avoidAreas: chip.areas,
+          })),
+        },
+      ]);
+      return;
+    }
+
     const preferredQuickAlt =
       pickPreferenceAwareAlternative(
         confirmedPreferenceProfileRef.current,
         MOVEMENT_SUGGESTION_POOL,
-        []
+        [],
+        getDay0RecommendationContext(onboardingStateRef.current)
       ) ?? STRETCH_PLAN;
+    const now = Date.now();
     setChatMessages((prev) => [
       ...prev.map((m) => ({ ...m, disabled: true })),
       {
-        id: `usr-${Date.now()}`,
+        id: `usr-${now}`,
         sender: 'user',
-        text
+        text,
       },
       {
-        id: `ai-${Date.now()}`,
+        id: `ai-${now + 1}`,
         sender: 'ai',
-        text: `Got it! Listening to your body is what matters most. ${preferredQuickAlt.bubblePrompt.replace(/\?$/, '')} or taking today off?`,
-        options: [
-          {
-            label: `Sounds good (${(() => {
-              const altMins = getPlanTotalMinutes(
-                preferredQuickAlt.activities,
-                preferredQuickAlt.durationMinutes
-              );
-              return altMins > 0 ? `${altMins}-min ` : '';
-            })()}${preferredQuickAlt.activityKey || 'stretch'})`,
-            action: 'accept',
-            targetPlan: preferredQuickAlt
-          },
-          {
-            label: 'Take today off',
-            action: 'accept',
-            targetPlan: REST_DAY_PLAN
-          },
-          {
-            label: 'Keep current plan',
-            action: 'keep_plan'
-          }
-        ]
-      }
+        text: `Got it. Listening to your body is what matters most. You can narrow Today by time, staying seated, or avoiding a sore area—or try ${preferredQuickAlt.title.toLowerCase()}.`,
+        options: hasActiveConstraints(todayFilterConstraintsRef.current)
+          ? getPostFilterNovaOptions(
+              todayFilterConstraintsRef.current,
+              cardsStateRef.current.length
+            ).map((opt) => ({
+              ...opt,
+              primary: opt.action === 'see_updated_activities',
+            }))
+          : getInitialTodayNovaOptions(),
+      },
     ]);
   };
 
@@ -4412,21 +5657,58 @@ export default function App() {
     [frameSize.width]
   );
   const carouselStepX = Math.round(carouselCardWidth * 0.9625 + 9);
-  // Today card height: min(540px, 65dvh), further clamped by actual space between
-  // Today header bottom edge and shared bottom nav top edge (leaving >=24px symmetric top/bottom margin).
+  const isRoutineInviteVisible =
+    activeTab === 'Today' &&
+    !isOnboardingOverlayVisible &&
+    !hasUserSetGoal &&
+    onboardingState.routineInviteStatus === 'shown' &&
+    !isRestDay;
+
+  // Today card height: sits cleanly beneath the Today header without reserving old top Nova space.
+  // Leaves room for pagination dots plus either the bottom-right first-visit prompt bubble (tall screens)
+  // or the post-first-practice routine invitation card.
   const noAvatarCardHeight = useMemo(() => {
     const headerHeight = 84; // status bar + Today header
-    const availableBetweenHeaderAndNav = frameSize.height - headerHeight - bottomBarHeight;
-    const minSymmetricMarginTotal = 48; // >=24px top and >=24px bottom (room for pagination dots)
-    const dvhCap = Math.round(frameSize.height * 0.65);
+    const topGap = 6;
+    const availableBetweenHeaderAndNav = frameSize.height - headerHeight - bottomBarHeight - topGap;
+    const reservedBottom = isRoutineInviteVisible
+      ? 144
+      : frameSize.height >= 720
+      ? 104
+      : 34;
+    const dvhCap = Math.round(frameSize.height * (isRoutineInviteVisible ? 0.56 : 0.62));
     return Math.max(
       260,
-      Math.min(540, dvhCap, availableBetweenHeaderAndNav - minSymmetricMarginTotal)
+      Math.min(504, dvhCap, availableBetweenHeaderAndNav - reservedBottom)
     );
-  }, [frameSize.height, bottomBarHeight]);
+  }, [frameSize.height, bottomBarHeight, isRoutineInviteVisible]);
+
+  // Only display the bottom-right first-visit prompt bubble when there is clear vertical space
+  // between the card bottom and the bottom nav so it never overlaps Start or activity detail rows.
+  const hasSpaceForPromptBubble = useMemo(() => {
+    if (frameSize.height < 720) return false;
+    const headerHeight = 84;
+    const topGap = 6;
+    const spaceBelowCard = frameSize.height - headerHeight - bottomBarHeight - topGap - noAvatarCardHeight;
+    return spaceBelowCard >= 92;
+  }, [frameSize.height, bottomBarHeight, noAvatarCardHeight]);
+
+  const showFirstVisitPromptBubble =
+    activeTab === 'Today' &&
+    !isOnboardingOverlayVisible &&
+    !isSharedBottomNavHidden &&
+    activeRunnerCardIdx === null &&
+    !isRestDay &&
+    !onboardingState.todayNovaPromptHandled &&
+    !isRoutineInviteVisible &&
+    hasSpaceForPromptBubble;
+
   const virtualSlots = useMemo(
-    () => [-3, -2, -1, 0, 1, 2, 3].map((offset) => activeVirtualIndex + offset),
-    [activeVirtualIndex]
+    () =>
+      cardsState.length === 3
+        ? [-3, -2, -1, 0, 1, 2, 3].map((offset) => activeVirtualIndex + offset)
+        : cardsState.map((_, idx) => idx),
+    [activeVirtualIndex, cardsState]
   );
 
   const handleCarouselPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
@@ -4500,7 +5782,12 @@ export default function App() {
           step = -1;
         }
         if (step !== 0) {
-          setActiveVirtualIndex((prev) => prev + step);
+          const total = cardsStateRef.current.length;
+          if (total === 3) {
+            setActiveVirtualIndex((prev) => prev + step);
+          } else if (total > 1) {
+            setActiveVirtualIndex((prev) => Math.max(0, Math.min(total - 1, prev + step)));
+          }
         }
         setIsDraggingCarousel(false);
         setDragDeltaX(0);
@@ -4973,11 +6260,11 @@ export default function App() {
             activeTab === 'Today' ? 'flex' : 'hidden'
           }`}
         >
-          {/* Today 3-Card Combo Suggestion Carousel */}
+          {/* Today Combo Suggestion Carousel — sits directly under Today header */}
           <div
             id="expanded-plan-card"
             data-no-avatar-layout="true"
-            className="flex-1 min-h-0 w-full z-30 flex flex-col items-center justify-center pointer-events-none"
+            className="flex-1 min-h-0 w-full z-30 flex flex-col items-center justify-start pt-[6px] pointer-events-none"
           >
             <div className="relative w-full shrink-0">
               {/* Carousel Track: 1:1 Horizontal Drag + Vertical Scroll Passthrough */}
@@ -5002,8 +6289,10 @@ export default function App() {
                 className="relative w-full grid grid-cols-1 grid-rows-1 place-items-center pointer-events-none select-none shrink-0"
               >
                 {virtualSlots.map((vIdx) => {
-                  const slotCardIdx = ((vIdx % 3) + 3) % 3;
+                  const slotCardIdx =
+                    cardsState.length === 3 ? ((vIdx % 3) + 3) % 3 : vIdx;
                   const cardItem = cardsState[slotCardIdx];
+                  if (!cardItem) return null;
                   const cardPlan = cardItem.plan;
                   const cardState = cardItem.planState;
 
@@ -5285,38 +6574,75 @@ export default function App() {
                   })}
                 </div>
 
-                {/* Pagination Indicator Dots anchored below the centered card */}
-                <div
-                  onClick={(e) => e.stopPropagation()}
-                  className="absolute top-full left-1/2 -translate-x-1/2 mt-2.5 flex items-center justify-center gap-1.5 pointer-events-auto z-30 py-0.5 px-2"
-                  role="tablist"
-                  aria-label="Suggestion cards pagination"
-                >
-                  {[0, 1, 2].map((dotIdx) => {
-                    const isDotActive = activeCardIndex === dotIdx;
-                    return (
-                      <button
-                        key={dotIdx}
-                        type="button"
-                        role="tab"
-                        aria-selected={isDotActive}
-                        aria-label={`Suggestion card ${dotIdx + 1}`}
-                        onClick={() => {
-                          if (dotIdx === activeCardIndex) return;
-                          const diff = ((dotIdx - activeCardIndex + 3) % 3);
-                          const step = diff === 1 ? 1 : -1;
-                          setActiveVirtualIndex((prev) => prev + step);
-                        }}
-                        className={`genki-mobile-focus h-1.5 rounded-full transition-all duration-300 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE] ${
-                          isDotActive
-                            ? 'w-4 bg-[#1C1C1E]/75'
-                            : 'w-1.5 bg-[#1C1C1E]/20 hover:bg-[#1C1C1E]/35'
-                        }`}
-                      />
-                    );
-                  })}
-                </div>
+                {/* Pagination Indicator Dots anchored below the centered card (hidden when only 1 card matches) */}
+                {cardsState.length > 1 && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute top-full left-1/2 -translate-x-1/2 mt-2.5 flex items-center justify-center gap-1.5 pointer-events-auto z-30 py-0.5 px-2"
+                    role="tablist"
+                    aria-label="Suggestion cards pagination"
+                  >
+                    {cardsState.map((c, dotIdx) => {
+                      const isDotActive = activeCardIndex === dotIdx;
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isDotActive}
+                          aria-label={`Suggestion card ${dotIdx + 1}`}
+                          onClick={() => {
+                            if (dotIdx === activeCardIndex) return;
+                            if (cardsState.length === 3) {
+                              const diff = ((dotIdx - activeCardIndex + 3) % 3);
+                              const step = diff === 1 ? 1 : -1;
+                              setActiveVirtualIndex((prev) => prev + step);
+                            } else {
+                              setActiveVirtualIndex(dotIdx);
+                            }
+                          }}
+                          className={`genki-mobile-focus h-1.5 rounded-full transition-all duration-300 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5E5BAE] ${
+                            isDotActive
+                              ? 'w-4 bg-[#1C1C1E]/75'
+                              : 'w-1.5 bg-[#1C1C1E]/20 hover:bg-[#1C1C1E]/35'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
               </div>
+
+              {/* Post-First-Practice Routine Invitation (shown once below original card when no goal is set yet) */}
+              {isRoutineInviteVisible && (
+                <div
+                  id="today-routine-invite-card"
+                  style={{ width: `${carouselCardWidth}px` }}
+                  className="pointer-events-auto mt-8 rounded-[22px] bg-white/95 border border-white shadow-[0_8px_24px_rgba(38,38,63,0.08)] px-4 py-3 flex flex-col gap-2.5"
+                >
+                  <p className="text-[15px] font-semibold leading-[20px] text-[#1C1C1E] tracking-[-0.01em]">
+                    Make this a routine?
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      id="today-routine-invite-set-focus-btn"
+                      type="button"
+                      onClick={handleAcceptRoutineInviteSetFocus}
+                      className="genki-mobile-control flex-1 min-h-[44px] rounded-[13px] bg-[#5E5BAE] hover:bg-[#504D9D] text-white text-[14px] font-semibold px-3.5 py-2 cursor-pointer"
+                    >
+                      Set a focus
+                    </button>
+                    <button
+                      id="today-routine-invite-not-now-btn"
+                      type="button"
+                      onClick={handleDismissRoutineInvite}
+                      className="genki-mobile-control min-h-[44px] rounded-[13px] bg-[#F2F1F8] hover:bg-[#E8E6F3] text-[#4E4C5E] text-[14px] font-medium px-3.5 py-2 cursor-pointer"
+                    >
+                      Not now
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
         </div>
 
@@ -5342,6 +6668,7 @@ export default function App() {
                 onNavigateToToday={handleNavigateToToday}
                 isNovaChatOpen={isChatOpen}
                 onOpenPlanNovaChat={openPlanNovaChat}
+                onClosePlanNovaChat={closeChatWithTransition}
                 onOverlayChange={setIsPlanOverlayOpen}
                 onPreferencesChange={handlePreferencesChange}
                 isDebugMode={isDebugMode}
@@ -5362,11 +6689,77 @@ export default function App() {
                 onToggleSave={handleToggleSave}
                 isSavedSheetOpen={isSavedSheetOpen}
                 setIsSavedSheetOpen={setIsSavedSheetOpen}
+                onOverlayChange={setIsDiscoverWebViewOpen}
                 debugOverride={isDebugMode ? debugDiscoverOverride : null}
               />
             </React.Suspense>
           )}
         </div>
+
+        {/* 3.5. Day 0 Light Calibration Onboarding (First open / incomplete resume, no login) */}
+        {isOnboardingOverlayVisible && (
+          <Day0OnboardingView
+            state={onboardingState}
+            shouldReduceMotion={Boolean(shouldReduceMotion)}
+            onGetStarted={handleOnboardingGetStarted}
+            onExploreFirst={handleOnboardingExploreFirst}
+            onToggleFocus={handleOnboardingToggleFocus}
+            onContinueFromFocus={handleOnboardingContinueFromFocus}
+            onSkipStep={handleOnboardingSkipStep}
+            onBackStep={handleOnboardingBackStep}
+            onSelectContext={handleOnboardingSelectContext}
+            onToggleAnchor={handleOnboardingToggleAnchor}
+            onCompleteOnboarding={handleOnboardingComplete}
+          />
+        )}
+
+        {/* 3.6. Post-First-Practice & First-Goal 3-Step Setup Flow (Reminder -> Widget -> Apple Health) */}
+        {isPostGoalSetupOpen && !isOnboardingOverlayVisible && (() => {
+          const cycleModel = computeCycleRhythmModel(planStore, planStore.commitment);
+          const todayKey = toLocalDateKey(new Date());
+          const weekStartDate = new Date();
+          const dayOfWeek = (weekStartDate.getDay() + 6) % 7; // Monday = 0
+          weekStartDate.setDate(weekStartDate.getDate() - dayOfWeek);
+          const weekStartKey = toLocalDateKey(weekStartDate);
+          const thisWeekCount = planStore.taskCompletions.filter(
+            (t) => t.dateKey >= weekStartKey && t.dateKey <= todayKey && !t.isFirstPracticeStandalone
+          ).length;
+
+          const widgetSnapshot: WidgetPreviewCycleSnapshot = {
+            goalTitle:
+              planStore.commitment?.summary?.trim() || 'Daily Neck & Shoulder Relief',
+            currentDayIndex: cycleModel.elapsedDays ?? 1,
+            cycleLengthDays:
+              planStore.commitment?.cycleLengthDays || cycleModel.cycleLengthDays || 14,
+            completedSessions: cycleModel.completedSessions ?? 0,
+            targetSessions:
+              typeof planStore.commitment?.targetSessions === 'number' &&
+              planStore.commitment.targetSessions > 0
+                ? planStore.commitment.targetSessions
+                : null,
+            thisWeekSessions: thisWeekCount,
+          };
+
+          const initialStep = getNextPendingSetupStep(postGoalSetupState) ?? 'reminder';
+
+          return (
+            <PostGoalSetupFlowView
+              setupState={postGoalSetupState}
+              initialStep={initialStep}
+              whenCue={
+                planStore.commitment?.whenCue ??
+                planStore.commitment?.strategies?.[0]?.cueTiming ??
+                null
+              }
+              anchorIds={onboardingState.anchorIds}
+              widgetSnapshot={widgetSnapshot}
+              previewProfileId={activePreviewProfileId}
+              shouldReduceMotion={Boolean(shouldReduceMotion)}
+              onUpdateSetupState={updatePostGoalSetupState}
+              onFinishToPlan={handleFinishPostGoalSetupToPlan}
+            />
+          );
+        })()}
 
         {/* 4. Shared Single-Row Floating Bottom Navigation: Left Tab Capsule + Right Morphing Nova Bubble */}
         <SharedBottomNav
@@ -5377,6 +6770,9 @@ export default function App() {
           isHidden={isSharedBottomNavHidden}
           barRef={bottomBarRef}
           shouldReduceMotion={shouldReduceMotion}
+          showFirstVisitPromptBubble={showFirstVisitPromptBubble}
+          onOpenFromPromptBubble={openGeneralNovaChat}
+          onDismissPromptBubble={handleDismissTodayNovaPrompt}
         />
 
         {/* 6. Rich Media Plan Detail Sheet with Smooth Entrance & Exit */}
@@ -5774,7 +7170,11 @@ export default function App() {
                                       key={optIdx}
                                       type="button"
                                       onClick={() => handleOptionClick(opt, msg.id)}
-                                      className="genki-mobile-control genki-mobile-secondary inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[16px] border border-[#5E5BAE]/20 bg-[#F4EEFE] hover:bg-[#EDE7FB] active:scale-[0.98] text-[#5E5BAE] text-[13px] leading-[18px] font-semibold text-left transition-colors select-none min-h-[38px] shadow-2xs cursor-pointer"
+                                      className={`genki-mobile-control inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[16px] text-[13px] leading-[18px] font-semibold text-left transition-colors select-none min-h-[40px] shadow-2xs cursor-pointer active:scale-[0.98] ${
+                                        opt.primary
+                                          ? 'bg-[#5E5BAE] hover:bg-[#504D9D] text-white border border-[#5E5BAE]'
+                                          : 'genki-mobile-secondary border border-[#5E5BAE]/20 bg-[#F4EEFE] hover:bg-[#EDE7FB] text-[#5E5BAE]'
+                                      }`}
                                     >
                                       <span>{opt.label}</span>
                                     </button>
@@ -5928,7 +7328,7 @@ export default function App() {
                           }, 150);
                         }}
                         placeholder={inputPlaceholder}
-                        className="genki-mobile-input flex-1 min-w-0 bg-transparent text-[16px] leading-[22px] text-[#1C1C1E] placeholder-[#8E8E93] outline-none"
+                        className="genki-mobile-input flex-1 min-w-0 bg-transparent text-[16px] leading-[22px] text-[#1C1C1E] placeholder-[#8E8E93] outline-none focus:outline-none focus-visible:outline-none"
                         aria-label="Message Nova"
                         name="nova-message"
                         autoComplete="off"
@@ -6077,7 +7477,8 @@ export default function App() {
             activeMovementDetail !== null ||
             isChatOpen ||
             isDetailOpen ||
-            isSavedSheetOpen) && (
+            isSavedSheetOpen ||
+            isDiscoverWebViewOpen) && (
             <button
               type="button"
               id="debug-floating-return-btn"

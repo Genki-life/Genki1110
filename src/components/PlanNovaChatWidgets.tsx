@@ -19,6 +19,15 @@ import {
 } from '../utils/planDataFoundation';
 import { PreferenceItem } from '../utils/preferencesStore';
 import {
+  FirstGoalNovaConversation,
+  type GoalDraftValues,
+} from './FirstGoalNovaConversation';
+import {
+  CycleReviewNovaConversation,
+  type CycleReviewNovaContext,
+  type CycleReviewNovaMode,
+} from './CycleReviewNovaConversation';
+import {
   GoalNovaConversation,
   type GoalHubHandlers,
   type GoalPlanSnapshot,
@@ -236,6 +245,35 @@ export type PlanNovaChatRequest =
       handlesThreadLocally: true;
       initialSnapshot: GoalPlanSnapshot;
       handlers: GoalHubHandlers;
+    }
+  | {
+      id: string;
+      kind: 'first_goal_setup';
+      actionTitle: string;
+      sourceModule: PlanNovaSourceModule;
+      sourceLabel: string;
+      introMessage: string;
+      inputPlaceholder: string;
+      handlesThreadLocally: true;
+      mode: 'create' | 'adjust';
+      isPreviewMode: boolean;
+      initialDraft: GoalDraftValues;
+      onConfirmPlan: (draft: GoalDraftValues) => PlanNovaCommitResult;
+    }
+  | {
+      id: string;
+      kind: 'cycle_review_nova';
+      actionTitle: string;
+      sourceModule: PlanNovaSourceModule;
+      sourceLabel: string;
+      introMessage: string;
+      inputPlaceholder: string;
+      handlesThreadLocally: true;
+      mode: CycleReviewNovaMode;
+      currentDraft: GoalDraftValues;
+      cycleContext?: CycleReviewNovaContext;
+      onConfirmDraft: (draft: GoalDraftValues) => PlanNovaCommitResult;
+      onKeepCurrentPlan?: () => void;
     };
 
 interface PlanNovaChatWidgetProps {
@@ -335,6 +373,37 @@ export const PlanNovaChatWidget: React.FC<PlanNovaChatWidgetProps> = ({
   request,
   ...rest
 }) => {
+  if (request.kind === 'cycle_review_nova') {
+    return (
+      <CycleReviewNovaConversation
+        key={request.id}
+        mode={request.mode}
+        currentDraft={request.currentDraft}
+        cycleContext={request.cycleContext}
+        incomingTextEvent={rest.incomingTextEvent}
+        onConfirmDraft={request.onConfirmDraft}
+        onKeepCurrentPlan={request.onKeepCurrentPlan}
+        onClose={rest.onClose}
+        onScrollToBottom={rest.onScrollToBottom}
+        onUpdateInputPlaceholder={rest.onUpdateInputPlaceholder}
+      />
+    );
+  }
+  if (request.kind === 'first_goal_setup') {
+    return (
+      <FirstGoalNovaConversation
+        key={request.id}
+        mode={request.mode}
+        isPreviewMode={request.isPreviewMode}
+        initialDraft={request.initialDraft}
+        onConfirmPlan={request.onConfirmPlan}
+        onClose={rest.onClose}
+        incomingTextEvent={rest.incomingTextEvent}
+        onScrollToBottom={rest.onScrollToBottom}
+        onUpdateInputPlaceholder={rest.onUpdateInputPlaceholder}
+      />
+    );
+  }
   if (request.kind === 'goal_hub') {
     return (
       <GoalNovaConversation
@@ -390,7 +459,11 @@ const LegacyPlanNovaChatWidget: React.FC<
   Omit<PlanNovaChatWidgetProps, 'request'> & {
     request: Exclude<
       PlanNovaChatRequest,
-      { kind: 'goal_hub' } | { kind: 'edit_habit' } | { kind: 'edit_preference' }
+      | { kind: 'cycle_review_nova' }
+      | { kind: 'first_goal_setup' }
+      | { kind: 'goal_hub' }
+      | { kind: 'edit_habit' }
+      | { kind: 'edit_preference' }
     >;
   }
 > = ({

@@ -4,6 +4,8 @@ import { type CycleRhythmModel } from '../utils/cycleRhythmModel';
 export interface CycleRhythmCardProps {
   model: CycleRhythmModel;
   onAdjustPace?: () => void;
+  variant?: 'standalone' | 'plan-inline';
+  isGoalConfirmedCompleted?: boolean;
 }
 
 function formatBandCount(val: number): string {
@@ -13,7 +15,10 @@ function formatBandCount(val: number): string {
 export const CycleRhythmCard: React.FC<CycleRhythmCardProps> = ({
   model,
   onAdjustPace,
+  variant = 'standalone',
+  isGoalConfirmedCompleted = false,
 }) => {
+  const isPlanInline = variant === 'plan-inline';
   const T = model.cycleLengthDays;
   const E = model.elapsedDays;
   const R = model.daysRemaining;
@@ -26,11 +31,14 @@ export const CycleRhythmCard: React.FC<CycleRhythmCardProps> = ({
     if (model.isPaused) {
       return `Day ${E} of ${T} · Paused`;
     }
-    if (model.isCycleEnded) {
+    if (isGoalConfirmedCompleted) {
       return `Day ${E} of ${T} · Completed`;
     }
+    if (model.isCycleEnded) {
+      return `Day ${E} of ${T} · Cycle ended`;
+    }
     return `Day ${E} of ${T}`;
-  }, [model.hasCycle, model.isPaused, model.isCycleEnded, T, E]);
+  }, [model.hasCycle, model.isPaused, model.isCycleEnded, isGoalConfirmedCompleted, T, E]);
 
   const primaryHeadline = useMemo(() => {
     if (!model.hasCycle || !model.isCoverageComplete || model.sessionsPerWeekDisplay === null) {
@@ -82,11 +90,11 @@ export const CycleRhythmCard: React.FC<CycleRhythmCardProps> = ({
     if (!model.hasCycle || T === null || T <= 0 || E === null) return null;
 
     const svgW = 320;
-    const svgH = 192;
-    const padL = 28;
-    const padR = 294;
-    const padT = 22;
-    const padB = 154;
+    const svgH = isPlanInline ? 163 : 192;
+    const padL = isPlanInline ? 24 : 28;
+    const padR = isPlanInline ? 304 : 294;
+    const padT = isPlanInline ? 16 : 22;
+    const padB = isPlanInline ? 140 : 154;
     const plotW = padR - padL;
     const plotH = padB - padT;
 
@@ -177,6 +185,7 @@ export const CycleRhythmCard: React.FC<CycleRhythmCardProps> = ({
     const xDay1X = xForDay(1);
     const xDayCurrX = xForDay(E);
     const xDayEndX = xForDay(T);
+    const xAxisLabelY = isPlanInline ? padB + 17 : padB + 18;
 
     // Label placement for `N completed` without overlapping axis, dashed line, or `projected`
     const isLowWithUpwardProjection = Boolean(
@@ -198,7 +207,7 @@ export const CycleRhythmCard: React.FC<CycleRhythmCardProps> = ({
         : padB - 16;
 
     // Label placement for `projectedEnd projected` cleanly inside right margin
-    const projLabelY = Math.max(padT + 11, Math.min(padB - 10, endProjY - 9));
+    const projLabelY = Math.max(padT + 10, Math.min(padB - 10, endProjY - 9));
 
     // Average pace midpoint coordinates when !hasDailyRecords (lifted clearly above slope)
     const avgMidX = (xForDay(0) + currX) / 2 - 6;
@@ -227,6 +236,7 @@ export const CycleRhythmCard: React.FC<CycleRhythmCardProps> = ({
       xDay1X,
       xDayCurrX,
       xDayEndX,
+      xAxisLabelY,
       completedLabelAnchor,
       completedLabelX,
       completedLabelY,
@@ -234,7 +244,7 @@ export const CycleRhythmCard: React.FC<CycleRhythmCardProps> = ({
       avgMidX,
       avgMidY,
     };
-  }, [model, T, E, N]);
+  }, [model, T, E, N, isPlanInline]);
 
   const chartAriaSummary = useMemo(() => {
     const parts: string[] = [];
@@ -252,40 +262,60 @@ export const CycleRhythmCard: React.FC<CycleRhythmCardProps> = ({
     <section
       id="goal-cycle-rhythm-card"
       aria-label="Cycle rhythm"
+      data-cycle-variant={variant}
       data-cycle-paused={model.isPaused ? 'true' : 'false'}
       data-cycle-ended={model.isCycleEnded ? 'true' : 'false'}
       data-cycle-projection={model.showProjection ? 'visible' : 'hidden'}
       data-cycle-coverage-complete={model.isCoverageComplete ? 'true' : 'false'}
-      className="rounded-[24px] bg-white border border-black/[0.06] shadow-[0_6px_24px_-8px_rgba(24,28,36,0.08)] overflow-hidden text-[#1C2326]"
+      className={
+        isPlanInline
+          ? 'mt-[12px] flex flex-col text-[#1C2326]'
+          : 'rounded-[24px] bg-white border border-black/[0.06] shadow-[0_6px_24px_-8px_rgba(24,28,36,0.08)] overflow-hidden text-[#1C2326]'
+      }
     >
-      {/* 1. Pace Summary */}
-      <div className="px-4 pt-4 pb-1 flex flex-col">
-        <span
-          id="cycle-rhythm-day-kicker"
-          className="text-[12.5px] leading-[17px] font-medium text-[#5A6D67] tabular-nums"
-        >
-          {dayKickerText}
-        </span>
+      {/* 1. Pace Summary (standalone only; hidden in compact Plan inline view) */}
+      {!isPlanInline && (
+        <div className="px-4 pt-4 pb-1 flex flex-col">
+          <span
+            id="cycle-rhythm-day-kicker"
+            className="text-[12.5px] leading-[17px] font-medium text-[#5A6D67] tabular-nums"
+          >
+            {dayKickerText}
+          </span>
 
-        <h3
-          id="cycle-rhythm-pace-value"
-          className="mt-1 text-[22px] leading-[28px] font-semibold tracking-[-0.02em] text-[#182224] tabular-nums m-0"
-        >
-          {primaryHeadline}
-        </h3>
+          <h3
+            id="cycle-rhythm-pace-value"
+            className="mt-1 text-[22px] leading-[28px] font-semibold tracking-[-0.02em] text-[#182224] tabular-nums m-0"
+          >
+            {primaryHeadline}
+          </h3>
 
-        <p
-          id="cycle-rhythm-projection-text"
-          className="mt-0.5 text-[14px] leading-[20px] font-normal text-[#566366] tabular-nums m-0"
-        >
-          {secondaryLine}
-        </p>
-      </div>
+          <p
+            id="cycle-rhythm-projection-text"
+            className="mt-0.5 text-[14px] leading-[20px] font-normal text-[#566366] tabular-nums m-0"
+          >
+            {secondaryLine}
+          </p>
+        </div>
+      )}
 
       {/* 2. Chart */}
       {chart ? (
-        <div className="px-3 pt-2 pb-2.5 flex flex-col gap-1.5">
-          <div className="flex items-center justify-between px-1.5 text-[11.5px] leading-[15px] text-[#4E6C5B]">
+        <div
+          id="cycle-rhythm-chart-container"
+          className={
+            isPlanInline
+              ? 'rounded-[16px] border border-black/[0.06] bg-white/85 px-3 pt-2.5 pb-2.5 flex flex-col gap-1.5'
+              : 'px-3 pt-2 pb-2.5 flex flex-col gap-1.5'
+          }
+        >
+          <div
+            className={
+              isPlanInline
+                ? 'flex items-center justify-start text-[11.5px] leading-[15px] text-[#4E6C5B]'
+                : 'flex items-center justify-between px-1.5 text-[11.5px] leading-[15px] text-[#4E6C5B]'
+            }
+          >
             <span className="inline-flex items-center gap-1.5 font-medium">
               <span
                 aria-hidden="true"
@@ -437,7 +467,7 @@ export const CycleRhythmCard: React.FC<CycleRhythmCardProps> = ({
             {/* X-axis Labels (Day 1 / Day E / Day T — non-overlapping at 375px) */}
             <text
               x={chart.xDay1X}
-              y={chart.padB + 18}
+              y={chart.xAxisLabelY}
               textAnchor="start"
               fontSize="10.5"
               fontWeight="500"
@@ -450,7 +480,7 @@ export const CycleRhythmCard: React.FC<CycleRhythmCardProps> = ({
             {chart.showMiddleDayLabel && E !== null && (
               <text
                 x={chart.xDayCurrX}
-                y={chart.padB + 18}
+                y={chart.xAxisLabelY}
                 textAnchor="middle"
                 fontSize="10.5"
                 fontWeight="600"
@@ -464,7 +494,7 @@ export const CycleRhythmCard: React.FC<CycleRhythmCardProps> = ({
             {T !== null && T > 1 && (
               <text
                 x={chart.xDayEndX}
-                y={chart.padB + 18}
+                y={chart.xAxisLabelY}
                 textAnchor="end"
                 fontSize="10.5"
                 fontWeight="500"
@@ -476,18 +506,20 @@ export const CycleRhythmCard: React.FC<CycleRhythmCardProps> = ({
             )}
           </svg>
 
-          {/* Same-definition accessible & visible text summary */}
-          <p
-            id="cycle-rhythm-text-summary"
-            className="px-1.5 text-[12.5px] leading-[17px] text-[#667174] tabular-nums m-0"
-          >
-            {model.isCoverageComplete && refBandSummaryAtCurrent
-              ? `${dayKickerText} · ${N ?? 0} completed · ${refBandSummaryAtCurrent}`
-              : chartAriaSummary}
-          </p>
+          {/* Same-definition accessible & visible text summary (standalone only) */}
+          {!isPlanInline && (
+            <p
+              id="cycle-rhythm-text-summary"
+              className="px-1.5 text-[12.5px] leading-[17px] text-[#667174] tabular-nums m-0"
+            >
+              {model.isCoverageComplete && refBandSummaryAtCurrent
+                ? `${dayKickerText} · ${N ?? 0} completed · ${refBandSummaryAtCurrent}`
+                : chartAriaSummary}
+            </p>
+          )}
         </div>
       ) : (
-        <div className="px-4 py-4">
+        <div className={isPlanInline ? 'py-3' : 'px-4 py-4'}>
           <p
             id="cycle-rhythm-text-summary"
             className="text-[13px] leading-[19px] text-[#667174] m-0"
@@ -497,8 +529,8 @@ export const CycleRhythmCard: React.FC<CycleRhythmCardProps> = ({
         </div>
       )}
 
-      {/* Optional Gentle Adjustment Prompt when Below Reference Band (never auto-applied) */}
-      {model.isBelowReferenceBand && onAdjustPace && (
+      {/* Optional Gentle Adjustment Prompt when Below Reference Band (standalone only) */}
+      {!isPlanInline && model.isBelowReferenceBand && onAdjustPace && (
         <div
           id="cycle-rhythm-below-band-suggestion"
           className="mx-4 mb-3 px-3.5 py-2.5 rounded-[14px] bg-[#F4F7F5] border border-[#C8DCD0] flex items-center justify-between gap-3"
@@ -517,47 +549,49 @@ export const CycleRhythmCard: React.FC<CycleRhythmCardProps> = ({
         </div>
       )}
 
-      {/* 3. Bottom Three Columns with Thin Dividers */}
-      <div
-        id="cycle-rhythm-bottom-stats"
-        className="grid grid-cols-3 divide-x divide-black/[0.08] border-t border-black/[0.06] bg-[#F7F8F8]"
-      >
-        <div className="px-2 py-3 flex flex-col items-center text-center min-w-0">
-          <span className="text-[11.5px] leading-[15px] font-medium text-[#6C7679]">
-            Cycle length
-          </span>
-          <span
-            data-cycle-stat="length"
-            className="mt-0.5 text-[14px] leading-[19px] font-semibold text-[#1C2326] tabular-nums"
-          >
-            {T !== null ? `${T} days` : '—'}
-          </span>
-        </div>
+      {/* 3. Bottom Three Columns with Thin Dividers (standalone only) */}
+      {!isPlanInline && (
+        <div
+          id="cycle-rhythm-bottom-stats"
+          className="grid grid-cols-3 divide-x divide-black/[0.08] border-t border-black/[0.06] bg-[#F7F8F8]"
+        >
+          <div className="px-2 py-3 flex flex-col items-center text-center min-w-0">
+            <span className="text-[11.5px] leading-[15px] font-medium text-[#6C7679]">
+              Cycle length
+            </span>
+            <span
+              data-cycle-stat="length"
+              className="mt-0.5 text-[14px] leading-[19px] font-semibold text-[#1C2326] tabular-nums"
+            >
+              {T !== null ? `${T} days` : '—'}
+            </span>
+          </div>
 
-        <div className="px-2 py-3 flex flex-col items-center text-center min-w-0">
-          <span className="text-[11.5px] leading-[15px] font-medium text-[#6C7679]">
-            Days remaining
-          </span>
-          <span
-            data-cycle-stat="remaining"
-            className="mt-0.5 text-[14px] leading-[19px] font-semibold text-[#1C2326] tabular-nums"
-          >
-            {R !== null ? `${R} days` : '—'}
-          </span>
-        </div>
+          <div className="px-2 py-3 flex flex-col items-center text-center min-w-0">
+            <span className="text-[11.5px] leading-[15px] font-medium text-[#6C7679]">
+              Days remaining
+            </span>
+            <span
+              data-cycle-stat="remaining"
+              className="mt-0.5 text-[14px] leading-[19px] font-semibold text-[#1C2326] tabular-nums"
+            >
+              {R !== null ? `${R} days` : '—'}
+            </span>
+          </div>
 
-        <div className="px-2 py-3 flex flex-col items-center text-center min-w-0">
-          <span className="text-[11.5px] leading-[15px] font-medium text-[#6C7679]">
-            Completed
-          </span>
-          <span
-            data-cycle-stat="completed"
-            className="mt-0.5 text-[14px] leading-[19px] font-semibold text-[#1C2326] tabular-nums"
-          >
-            {N !== null ? `${N}` : '—'}
-          </span>
+          <div className="px-2 py-3 flex flex-col items-center text-center min-w-0">
+            <span className="text-[11.5px] leading-[15px] font-medium text-[#6C7679]">
+              Completed
+            </span>
+            <span
+              data-cycle-stat="completed"
+              className="mt-0.5 text-[14px] leading-[19px] font-semibold text-[#1C2326] tabular-nums"
+            >
+              {N !== null ? `${N}` : '—'}
+            </span>
+          </div>
         </div>
-      </div>
+      )}
     </section>
   );
 };

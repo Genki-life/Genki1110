@@ -242,14 +242,20 @@ export function computeCycleRhythmModel(
       const seenLogicalIds = new Set<string>();
       const dailyCounts = new Map<string, number>();
 
-      // Sort chronologically so a logicalTaskId keeps its earliest completion date if duplicated
+      // Sort chronologically so a logicalTaskId keeps its earliest completion date if duplicated.
+      // Formal user cycles strictly isolate completions by their own cycle identifier (commitmentId),
+      // keeping Day 0 standalone first practice, other cycles, and Restart sessions separate.
+      const isPreviewFixtureCommitment = commitment.id.startsWith('preview-commitment::');
       const sortedCompletions = [...store.taskCompletions]
-        .filter(
-          (t) =>
-            t.status === 'done' &&
-            t.dateKey >= cycleStartDateKey &&
-            t.dateKey <= cutoffDateKey
-        )
+        .filter((t) => {
+          if (t.status !== 'done') return false;
+          if (t.isFirstPracticeStandalone) return false;
+          if (t.dateKey < cycleStartDateKey || t.dateKey > cutoffDateKey) return false;
+          if (t.commitmentId) {
+            return t.commitmentId === commitment.id;
+          }
+          return isPreviewFixtureCommitment;
+        })
         .sort((a, b) => a.dateKey.localeCompare(b.dateKey));
 
       for (const task of sortedCompletions) {

@@ -779,18 +779,7 @@ export const ActivitiesPickerControl: React.FC<ActivitiesPickerControlProps> = (
     onChange({ selected: value.selected.filter((k) => k !== key) });
   };
 
-  const presetKeys = new Set(COMMON_PREFERENCE_ACTIVITIES.map((a) => a.key));
-  const extraCustomActivities = value.selected
-    .filter((k) => !presetKeys.has(k))
-    .map((key) => ({
-      key,
-      label: getActivityLabel(key),
-      iconKey: getActivityIconKey(key),
-    }));
-
-  const gridItems = showSelectedShelf
-    ? COMMON_PREFERENCE_ACTIVITIES
-    : [...COMMON_PREFERENCE_ACTIVITIES, ...extraCustomActivities];
+  const gridItems = COMMON_PREFERENCE_ACTIVITIES;
 
   return (
     <div className="space-y-3" data-testid="pref-control-activities">
@@ -847,7 +836,7 @@ export const ActivitiesPickerControl: React.FC<ActivitiesPickerControlProps> = (
               data-testid={`activity-option-${act.key}`}
               aria-pressed={isSelected}
               onClick={() => toggleActivity(act.key)}
-              className={`relative min-h-[70px] px-2 py-2.5 rounded-[14px] border flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#51489A] ${
+              className={`relative min-h-[92px] h-full px-1.5 py-2.5 rounded-[14px] border flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#51489A] ${
                 isSelected
                   ? 'bg-[#F3EEFE] border-[#51489A] text-[#51489A]'
                   : 'bg-[#F8F7FB] border-black/[0.06] text-[#3F3A4D] hover:bg-[#F1EEF8]'
@@ -862,8 +851,8 @@ export const ActivitiesPickerControl: React.FC<ActivitiesPickerControlProps> = (
                   <Check className="w-[10px] h-[10px]" strokeWidth={2.8} />
                 </span>
               )}
-              <WorkoutActivityIcon typeKey={act.iconKey} size={20} />
-              <span className="text-[12px] leading-[16px] font-medium whitespace-nowrap">
+              <WorkoutActivityIcon typeKey={act.iconKey} size={20} className="shrink-0" />
+              <span className="text-[12px] leading-[16px] font-medium text-center whitespace-normal break-words">
                 {act.label}
               </span>
             </button>
